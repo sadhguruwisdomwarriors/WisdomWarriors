@@ -10,4 +10,6 @@ class ScrapeProfile(Base):
     category = Column(Text, nullable=True)
     grade = Column(Text, nullable=True)
     position = Column(Integer, nullable=False)
+    instagram_id = Column(Text, nullable=True)
+    instagram_user_id = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

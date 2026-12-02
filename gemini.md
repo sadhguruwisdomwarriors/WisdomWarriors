@@ -171,6 +171,12 @@ When comparing $S1$ (Baseline) and $S2$ (Post-Scrape) across the prior 6-month d
 ### C. Skip Pinned Posts
 - **Rule:** `skipPinnedPosts: True` is **strictly retained** in Apify's `run_input` across all posts scraping runs to prevent pinned posts from distorting chronologically bounded pagination.
 
+### D. ID-First Pre-Scrape Verification & Live Handle Auto-Replacement
+- **Mandatory Pre-Scrape Validation:** Before launching any posts scraping run, all profile handles in the target scrape list must be verified against their permanent numeric Instagram User IDs via the **"🔍 Check Instagram IDs"** function.
+- **In-Place UI Textbox Auto-Replacement:** If any account has been renamed by its creator, the outdated handle is immediately replaced with the active live handle directly inside the **"Profiles To Scrape"** textarea.
+- **Database Synchronization:** The live handle is simultaneously persisted to `scrape_profiles`, updated in `profiles`, and recorded in `profile_handle_history`.
+- **Scrape Execution Guarantee:** When the operator subsequently clicks **"Scrape Now"** (or **"Start Scraping"**), the Apify Posts Actor runs strictly against verified live handles, eliminating HTTP 404 errors, timeouts, and false channel dropouts. *(See Section 10 for complete architectural specifications).*
+
 ---
 
 ## 5. Complete Allowed Mentions (`WISDOM_WARRIOR_ALLOWED_MENTIONS`)
@@ -187,6 +193,26 @@ Matching normalized handles (stripped `@`, case-insensitive):
 8. `sadhguru_marathi_official`
 9. `sadhgurubangla`
 10. `sadhguru_kannada_official`
+11. `withsadhguru`
+12. `isha.foundation`
+13. `lingabhairavi_for_ever`
+14. `sadhguruconnect.delhi`
+15. `sadhgurusharings_`
+16. `sadhguruconnect.up`
+17. `sadhguruconnect.lucknow`
+18. `awakenedbysadhguru`
+19. `sadhguru.sadashiv`
+20. `sadhgurusays2us`
+21. `isha.gramotsavam`
+22. `sadhgurusgrace6`
+23. `sadhguru.archives`
+24. `sounds_of_isha`
+25. `isha_usa`
+26. `isha.life.india`
+27. `lingabhairavi.nepal`
+28. `dhyanalinga.official`
+29. `ishasacredwalks`
+30. `ishatamil_official`
 
 ---
 
@@ -204,6 +230,26 @@ Matching tagged users in reel metadata (stripped `@`, case-insensitive):
 8. `sadhguru_marathi_official`
 9. `sadhgurubangla`
 10. `sadhguru_kannada_official`
+11. `withsadhguru`
+12. `isha.foundation`
+13. `lingabhairavi_for_ever`
+14. `sadhguruconnect.delhi`
+15. `sadhgurusharings_`
+16. `sadhguruconnect.up`
+17. `sadhguruconnect.lucknow`
+18. `awakenedbysadhguru`
+19. `sadhguru.sadashiv`
+20. `sadhgurusays2us`
+21. `isha.gramotsavam`
+22. `sadhgurusgrace6`
+23. `sadhguru.archives`
+24. `sounds_of_isha`
+25. `isha_usa`
+26. `isha.life.india`
+27. `lingabhairavi.nepal`
+28. `dhyanalinga.official`
+29. `ishasacredwalks`
+30. `ishatamil_official`
 
 ---
 
@@ -408,6 +454,34 @@ Normalized match: lowercase, whitespace removed, leading `#` stripped.
 - `#Nagapanchami`
 - `#Sadhguruinmalaysia2026`
 
+### Additional High-Frequency Hashtags (Run 113):
+- `#Sadhgurudeutsch`
+- `#Sadhgurutalks`
+- `#Sadhguruinjaipur`
+- `#Sadhgurudarshan`
+- `#Sadhguruexclusive`
+- `#Sadhgurusannidhi`
+- `#Satsangwithsadhguru`
+- `#Sadhgurugurukulam`
+- `#Sadhguruespañol`
+- `#Sadhguruvideos`
+- `#Shambhavi`
+- `#Shivanga`
+- `#Shivangasadhana`
+- `#Bhairavisadhana`
+- `#Shaktichalanakriya`
+- `#Gurupooja`
+- `#Lifeatisha`
+- `#Ishavolunteer`
+- `#Yogavani`
+- `#Consecration`
+- `#Lingabhairavidevi`
+- `#Aumnamahshivaya`
+- `#Poweredbyadiyogi`
+- `#Lordshiva`
+- `#Kalbhairav`
+- `#Mahashivaratri`
+
 ### Regional & Multi-language Handles:
 - `#Sadhguru360`
 - `#Sadhgurulatest`
@@ -607,6 +681,27 @@ Substring match: case-insensitive, checked against full reel caption.
 - `Sporting Spirit of Bharat`
 - `Rural Sports`
 
+### Additional High-Frequency Caption Keywords (Run 113):
+- `Inner Engineer`
+- `Shambhavi`
+- `Sannidhi`
+- `Sadhguru Sannidhi`
+- `Gurukulam`
+- `Sadhguru Gurukulam`
+- `Shivanga`
+- `Shivanga Sadhana`
+- `Isha Gramotsavam`
+- `Consecration`
+- `Consecrated Space`
+- `Isha Volunteer`
+- `Bhairavi Sadhana`
+- `Guru Pooja`
+- `Guru Puja`
+- `Shakti Chalana Kriya`
+- `Shaktichalana`
+- `Hatha Yoga Teacher`
+- `Aum Namah Shivaya`
+
 ### Native Regional Language Scripts:
 - **Tamil:** `ஈஷா`, `சத்குரு`
 - **Hindi / Sanskrit:** `ईशा`, `सद्गुरु`, `महादेव`, `शिव`, `देवी`
@@ -622,7 +717,90 @@ Substring match: case-insensitive, checked against full reel caption.
 | :--- | :--- | :--- |
 | **Filtered Monthly Views** | [`backend/repositories/analytics_repo.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/repositories/analytics_repo.py) | `get_wisdom_warriors_monthly_views_filtered`: Dedicated gets all reels, IHI gets filtered reels. Enforces co-author splitting and post deduplication. |
 | **Micro Units Calculator** | [`backend/services/monthly_calculation_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/monthly_calculation_service.py) | `calculate_monthly_metrics`: Enforces Dedicated (all) vs IHI (filtered) across prior 6 months and target month, with dynamic active month normalization. |
-| **Apify Posts Runner** | [`backend/services/apify/posts_runner.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/apify/posts_runner.py) | Default 1,500 limit and dynamic date range conversion for Apify actor. |
-| **Scrape Service** | [`backend/services/scrape_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/scrape_service.py) | Handles background scrape tasks with 1,500 post depth. |
-| **Scrape Frontend UI** | [`frontend/src/pages/Scrape/index.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/Scrape/index.tsx) | Default 1,500 limit input in web form. |
+| **Apify Posts Runner** | [`backend/services/apify/posts_runner.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/apify/posts_runner.py) | Default 4,000 limit and dynamic date range conversion for Apify actor. |
+| **Scrape Service** | [`backend/services/scrape_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/scrape_service.py) | Handles background scrape tasks with 4,000 post depth. |
+| **Scrape Frontend UI** | [`frontend/src/pages/Scrape/index.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/Scrape/index.tsx) | Default 4,000 limit input in web form, in-place handle verification & auto-replacement. |
 | **Tagged Group Dictionary** | [`backend/repositories/post_repo.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/repositories/post_repo.py) | Master dictionary terms for tag groups. |
+| **Handle Validation Service** | [`backend/services/handle_validation_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/handle_validation_service.py) | Two-tier ID verification (DB -> Apify Actor dSCLg0C3YEZ83HzYX), handle renaming detection, and database sync. |
+| **Profile Repository** | [`backend/repositories/profile_repo.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/repositories/profile_repo.py) | Historical handle tracking and query resolution via permanent numeric Instagram IDs. |
+| **Google Sheets Sync Service** | [`backend/services/google_sheets_sync_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/google_sheets_sync_service.py) | Parses Dedicated & IHI Master Google Sheets, matches DB/handle history, verifies new channels via Apify (`dSCLg0C3YEZ83HzYX`) with safe unverified fallback, and imports selected channels. |
+| **Google Sheets Sync UI** | [`frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx) | Displays categorized sync preview tabs (`New Channels`, `Handle Changed`, `Broken / Deleted`, `Already Tracked`), forwards stored Apify token, and submits selected new channels. |
+
+---
+
+## 10. ID-First Handle Verification & Renaming Protection Architecture
+
+> [!IMPORTANT]
+> **PERMANENT INVIOLABILITY RULE:**  
+> Handles must be verified against their **permanent numeric Instagram User ID** before scraping. Under no circumstances should an outdated handle cause a 404 scraper failure, timeout, or false channel dropout.
+
+### A. The Challenge: Handle Renaming vs. Scraper Dropout
+Creators frequently update or rebrand their Instagram username handles (e.g., `@sadhguru.sannidhi` $\to$ `@sadhgurusannidhi.online`, or `@inner_peace_sg_112` $\to$ `@goutams.sg`).
+- **The Problem:** The Apify Posts Scraper targets URLs constructed from username strings (`instagram.com/<username>`). When a creator renames their handle, Instagram returns an HTTP 404 / empty profile in < 15 seconds.
+- **The Impact on Decay Calculations:** In historical 6-month decay calculations (Section 3), an HTTP 404 causes the scraper to return 0 reels for $S2$, triggering a false channel dropout (Case 2) or wiping out historical performance.
+
+### B. Core Mathematical & Identity Formulation
+While Instagram usernames are mutable strings, every creator's underlying numeric Instagram User ID (`instagram_id` / `profiles.id`, e.g. `49563496043`, `78902323459`) is **immutable and permanent**.
+1. **Immutable Identity Key:**
+   $$\text{Creator Identity} \equiv \text{Numeric Instagram ID}$$
+2. **Handle Resolution at Time $t$:**
+   $$H(t) = \text{Lookup}(\text{Instagram ID}, t)$$
+3. **Renaming Detection Condition:**
+   $$\text{If } H_{\text{submitted}} \neq H(t) \implies \text{Trigger In-Place Handle Auto-Replacement}$$
+
+### C. Operational Two-Step Workflow
+
+#### Step 1: Pre-Scrape Verification ("🔍 Check Instagram IDs")
+1. **User Action:** The operator reviews or enters handles in the **"Profiles To Scrape"** textarea on the Scrape page (`/scrape`) and clicks **"🔍 Check Instagram IDs"**.
+2. **Database Lookup First:**
+   - The system checks `profiles` and `profile_handle_history` for existing records matching each normalized handle.
+   - If found with an existing numeric ID, it retrieves the current known live username.
+3. **Apify Profile Actor Verification (`dSCLg0C3YEZ83HzYX`):**
+   - For unresolved handles or accounts requiring validation, queries the Instagram Profile Scraper.
+   - Obtains the verified numeric `instagram_id` and the latest live `username`.
+4. **In-Place UI Textbox Auto-Replacement:**
+   - For every renamed account detected, the frontend **immediately replaces the old handle with the current live handle inside the "Profiles To Scrape" textarea**.
+   - The user sees the live handle immediately on screen without manual editing.
+   - An emerald banner confirms the exact updates:
+     `✅ Successfully verified! X handle(s) were replaced with their current live username in the list and database.`
+5. **Database Auto-Persistence:**
+   - The updated handle list is automatically saved to `scrape_profiles`.
+   - The new handle is updated in `profiles`.
+   - The rename event is logged into `profile_handle_history` (`profile_id`, `old_handle`, `new_handle`, timestamp) for permanent audit tracking.
+
+#### Step 2: Live Posts Scraping Execution ("Scrape Now")
+1. **User Action:** The operator clicks **"Scrape Now"** (or **"Start Scraping"**).
+2. **Guaranteed Live Dispatch:**
+   - Because Step 1 replaced all renamed handles, the Apify Posts Actor (`xMc5Ga1oCONPmWJIa`) receives 100% active, live handles.
+   - Prevents 404 errors, avoids Apify actor retries, and captures all new uploads and decay window posts seamlessly.
+
+### D. Historical Decay & Micro Units Continuity
+- Because post records in `post_snapshots` and calculations in `monthly_calculation_service.py` map through historical handle aliases in `profile_handle_history`, historical reels remain attributed to the channel under its new handle.
+- This guarantees zero missing decay views and zero unearned penalties across all 6 decay cases.
+
+---
+
+## 11. Google Sheets Sync & Link Verification Rules
+
+> [!IMPORTANT]
+> **PERMANENT INVIOLABILITY RULE:**  
+> Google Sheets channel sync must **never** falsely mark valid active Instagram profiles as deleted or blocked. Unauthenticated Instagram web API calls and static creator handle blacklists are strictly prohibited.
+
+### A. Strict Profile-Link Extraction (`LINK_INVALID`)
+- **Profile URLs Only:** Only Instagram profile URLs (`https://www.instagram.com/<username>/`) or explicit `@handle` references pass extraction into channel handles (`is_valid_ig_handle`).
+- **Non-Profile URLs Rejected:** Individual Instagram Post (`/p/...`), Reel (`/reel/...`), TV (`/tv/...`), and Story (`/stories/...`) URLs cannot resolve directly to a channel handle during CSV parsing and are classified as **`Link Invalid`** (`LINK_INVALID`) until replaced with a valid profile link in the sheet.
+
+### B. Database & Handle History Matching First
+- Before triggering any external verification, parsed handles are checked against `scrape_profiles`, `profiles`, and `profile_handle_history`.
+- Matches automatically classify into **`Already Tracked`** (`ALREADY_TRACKED`) or **`Handle Changed`** (`HANDLE_CHANGED`) with zero external API cost.
+
+### C. Apify Live Verification for New Channels (No `web_profile_info` or Static Blacklists)
+- **Prohibited Endpoint:** Unauthenticated requests to `https://www.instagram.com/api/v1/users/web_profile_info/` return `HTTP 404` for all Instagram accounts and must **never** be used.
+- **No Static Blacklists:** Real creator handles must **never** be hardcoded in a static deleted-handle set (`VERIFIED_DELETED_OR_INVALID` removed; only non-handle words belong in `INVALID_TERMS`).
+- **Apify Verification:** When an Apify token is available (from backend `APIFY_TOKEN` or `localStorage["wisdom-warriors.apify-token"]` sent by the UI), untracked handles are verified via Apify Profile Actor (`dSCLg0C3YEZ83HzYX`).
+  - Returns **`New Channel`** (`NEW_CHANNEL`, `can_add = True`) when Apify returns a valid numeric `id` and `username` (or **`Handle Changed`** / **`Already Tracked`** if that `id` matches an existing tracked profile).
+  - Returns **`Channel Deleted / Not Found`** (`CHANNEL_DELETED`) **only** if the Apify actor run finishes with `status == "SUCCEEDED"` and explicitly returns an error or omits that handle.
+
+### D. Zero-False-Deletion Fallback (`New Channel (Unverified)`)
+- If no Apify token is configured or the Apify check fails or times out, syntax-valid Instagram profile links fall back cleanly to **`New Channel (Unverified)`** (`NEW_CHANNEL`, `can_add = True`) instead of `Channel Deleted / Not Found`.
+- Operators can still select and import those channels into `scrape_profiles` and verify their permanent numeric IDs on the Scrape page via **"🔍 Check Instagram IDs"** before running a posts scrape.

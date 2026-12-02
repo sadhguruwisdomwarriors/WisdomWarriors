@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { fetchProfilesSource, fetchRunProfileProgress, fetchScrapeStatus, refetchRunFromApify, resumePendingPosts, triggerScrape, validateHandles, type ValidateHandlesResponse } from "../../api/scrape"
+import { fetchProfilesSource, fetchRunProfileProgress, fetchScrapeStatus, refetchRunFromApify, resumePendingPosts, triggerScrape, updateProfilesSource, validateHandles, type ValidateHandlesResponse } from "../../api/scrape"
 import { RecentRunsTable } from "../Dashboard/RecentRunsTable"
 import type { ScrapeRun } from "../../types/schedule"
 
@@ -48,6 +48,7 @@ export default function ScrapePage() {
   const [isValidating, setIsValidating] = useState(false)
   const [validationData, setValidationData] = useState<ValidateHandlesResponse | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [validationMessage, setValidationMessage] = useState<string | null>(null)
 
   const usernames = parseUsernames(profilesText)
 
@@ -55,9 +56,47 @@ export default function ScrapePage() {
     if (usernames.length === 0 || isValidating || isScrapeBusy) return
     setIsValidating(true)
     setValidationError(null)
+    setValidationMessage(null)
     try {
       const res = await validateHandles(usernames, apifyToken.trim() || undefined)
       setValidationData(res)
+
+      // Map each submitted username to its current resolved handle
+      const handleMap = new Map<string, string>()
+      let replacedCount = 0
+      for (const item of res.results) {
+        if (item.status === "FOUND" && item.current_handle) {
+          const normKey = item.normalized_handle.toLowerCase()
+          const subKey = item.submitted_handle.toLowerCase()
+          handleMap.set(normKey, item.current_handle)
+          handleMap.set(subKey, item.current_handle)
+          if (item.current_handle.toLowerCase() !== item.submitted_handle.toLowerCase()) {
+            replacedCount += 1
+          }
+        }
+      }
+
+      // Replace old handles with new live handles directly in the list
+      const updatedUsernames = usernames.map(u => {
+        const clean = u.toLowerCase().trim().replace(/^@/, "")
+        return handleMap.get(clean) || u
+      })
+
+      // Update the textarea immediately so the user sees the new handles on screen
+      setProfilesText(updatedUsernames.join("\n"))
+
+      // If any handles were changed, automatically persist to database so next time it is remembered
+      if (replacedCount > 0) {
+        try {
+          await updateProfilesSource(updatedUsernames)
+          qc.invalidateQueries({ queryKey: ["profiles-source"] })
+        } catch (saveErr) {
+          console.warn("Could not auto-save updated profiles source:", saveErr)
+        }
+        setValidationMessage(`✅ Successfully verified! ${replacedCount} handle(s) were replaced with their current live username in the list and database.`)
+      } else {
+        setValidationMessage(`✅ All ${res.found_count} handle(s) verified against Instagram IDs. Ready to scrape!`)
+      }
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : "Validation failed")
     } finally {
@@ -68,6 +107,7 @@ export default function ScrapePage() {
   const handleResetValidation = () => {
     setValidationData(null)
     setValidationError(null)
+    setValidationMessage(null)
   }
 
   const resolvedHandles = validationData
@@ -213,7 +253,7 @@ export default function ScrapePage() {
     setIsScrapeLocked(true)
     setLiveLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Resuming pending/failed profiles in run #${activeRunId}...`].slice(-120))
     try {
-      const resumed = await resumePendingPosts(activeRunId)
+      const resumed = await resumePendingPosts(activeRunId, apifyToken.trim() || undefined)
       setActiveRunId(resumed.run_id)
       qc.invalidateQueries({ queryKey: ["scrape-status", resumed.run_id] })
       qc.invalidateQueries({ queryKey: ["run-profile-progress", resumed.run_id] })
@@ -438,6 +478,21 @@ export default function ScrapePage() {
           </button>
         </div>
       </div>
+
+      {validationMessage && (
+        <div className="rounded-xl border border-emerald-700/60 bg-emerald-950/40 p-4 text-xs text-emerald-200 flex items-center justify-between shadow-lg shadow-emerald-950/20">
+          <div className="flex items-center gap-2">
+            <span className="text-base">✨</span>
+            <span className="font-medium">{validationMessage}</span>
+          </div>
+          <button
+            onClick={() => setValidationMessage(null)}
+            className="text-emerald-400 hover:text-emerald-100 font-bold px-2 py-0.5 rounded transition-colors"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Validation State 2: Loading UI */}
       {isValidating && (

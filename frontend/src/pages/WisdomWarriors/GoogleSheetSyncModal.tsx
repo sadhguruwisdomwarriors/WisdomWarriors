@@ -577,7 +577,7 @@ export function GoogleSheetSyncModal({ isOpen, onClose }: Props) {
                         <td className="p-3">
                           {item.case_type === "NEW_CHANNEL" && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-700/60">
-                              <CheckCircle2 className="w-3 h-3" /> New Channel
+                              <CheckCircle2 className="w-3 h-3" /> {item.status_label || "New Channel"}
                             </span>
                           )}
                           {item.case_type === "HANDLE_CHANGED" && (

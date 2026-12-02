@@ -114,12 +114,14 @@ export interface GoogleSheetsSyncResponse {
   items: GoogleSheetsSyncItem[]
 }
 
-export const fetchGoogleSheetsSyncPreview = (source: "dedicated" | "ihi" = "dedicated"): Promise<GoogleSheetsSyncResponse> =>
-  fetch(`${API_URL}/api/scrape/wisdom-warriors/sync/preview?source=${source}`, {
+export const fetchGoogleSheetsSyncPreview = (source: "dedicated" | "ihi" = "dedicated"): Promise<GoogleSheetsSyncResponse> => {
+  const storedToken = typeof window !== "undefined" ? window.localStorage.getItem("wisdom-warriors.apify-token")?.trim() : undefined
+  return fetch(`${API_URL}/api/scrape/wisdom-warriors/sync/preview?source=${source}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ source }),
+    body: JSON.stringify({ source, ...(storedToken ? { apify_token: storedToken } : {}) }),
   }).then(r => handleResponse<GoogleSheetsSyncResponse>(r))
+}
 
 export const applyGoogleSheetsSync = (
   channelsToAdd: Array<{ username: string; grade: string; category: string }>,

@@ -1,20 +1,21 @@
 import asyncio
 import csv
 import io
-import json
 import logging
 import re
-import ssl
 import urllib.request
-import urllib.error
+from functools import partial
 from typing import List, Dict, Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from backend.config import get_settings
 from backend.models.scrape_profile import ScrapeProfile
 from backend.models.profile import Profile
 from backend.models.profile_handle_history import ProfileHandleHistory
 from backend.repositories.scrape_profile_repo import add_scrape_profiles_bulk, update_scrape_profile_fields
+from backend.services.apify.normalizer import normalize_profile
+from backend.services.apify.profiles_runner import run_profiles_actor
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ INVALID_TERMS = {
     "not decided yet", "reels", "p", "explore", "stories", "share", "tags",
     "about", "help", "instagram", "https", "http", "www", "null", "undefined",
     "reel", "tv", "profile", "user", "post", "posts", "youtube", "twitter",
-    "linkedin", "facebook", "fb", "social", "media"
+    "linkedin", "facebook", "fb", "social", "media", "english", "regular"
 }
 
 SKIP_PHRASES = {
@@ -55,24 +56,6 @@ SKIP_PHRASES = {
     "i'm creating new channel", "i am creating new channel", "creating new channel",
     "yet to create channel - in module 2", "no channel link", "no link available", "not available"
 }
-
-VERIFIED_DELETED_OR_INVALID = {
-    "sadhgurujistory",
-    "sadhguru_marathi_samvaad",
-    "sourceofyoga",
-    "adiyogi.chikkaballapura",
-    "manraj_music",
-    "wisdomwarriermanish",
-    "sadhguru_vairagya",
-    "sanathan_warriors",
-    "english",
-    "bazinganow",
-    "regular",
-}
-
-ssl_context = ssl.create_default_context()
-ssl_context.check_hostname = False
-ssl_context.verify_mode = ssl.CERT_NONE
 
 
 def is_empty_or_placeholder(text_content: str) -> bool:
@@ -141,63 +124,112 @@ def fetch_tab_csv_sync(spreadsheet_id: str, gid: str) -> str:
         url,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     )
-    with urllib.request.urlopen(req, timeout=10) as response:
+    with urllib.request.urlopen(req, timeout=25) as response:
         return response.read().decode("utf-8", errors="replace")
 
 
-def check_instagram_handle_live_sync(handle: str) -> Dict[str, Any]:
-    clean_h = handle.strip().lower().lstrip('@')
-    if clean_h in VERIFIED_DELETED_OR_INVALID:
-        return {"status": "DELETED", "user_id": None, "username": None}
-
-    url = f"https://www.instagram.com/api/v1/users/web_profile_info/?username={clean_h}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15",
-            "x-ig-app-id": "936619743392459",
-            "Sec-Fetch-Site": "same-origin",
-        }
-    )
-    try:
-        with urllib.request.urlopen(req, context=ssl_context, timeout=4) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            user = data.get("data", {}).get("user")
-            if user and user.get("id"):
-                return {"status": "VALID", "user_id": str(user.get("id")), "username": user.get("username")}
-            return {"status": "DELETED", "user_id": None, "username": None}
-    except urllib.error.HTTPError as e:
-        if e.code in [404, 410]:
-            return {"status": "DELETED", "user_id": None, "username": None}
-        return {"status": "VALID", "user_id": None, "username": clean_h}
-    except urllib.error.URLError:
-        return {"status": "INVALID", "user_id": None, "username": None}
-    except Exception:
-        return {"status": "VALID", "user_id": None, "username": clean_h}
+def _extract_handle_from_apify_url(raw_url: Any) -> str:
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return ""
+    cleaned = re.sub(r"\?.*$", "", raw_url.strip()).rstrip("/")
+    if not cleaned:
+        return ""
+    return cleaned.split("/")[-1].strip().lstrip("@").lower()
 
 
-async def check_handles_live_concurrent(handles: List[str]) -> Dict[str, Dict[str, Any]]:
-    loop = asyncio.get_running_loop()
-    semaphore = asyncio.Semaphore(10)
+def _verify_handles_via_apify_sync(
+    handles: List[str],
+    apify_token: Optional[str] = None,
+) -> Dict[str, Dict[str, Any]]:
+    raw_items, _logs, metadata = run_profiles_actor(handles, apify_token)
+    run_status = str(metadata.get("status", "")).upper()
 
-    async def check_one(h: str):
-        async with semaphore:
-            return h, await loop.run_in_executor(None, check_instagram_handle_live_sync, h)
+    by_handle: Dict[str, Dict[str, Any]] = {}
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        input_handle = _extract_handle_from_apify_url(raw.get("inputUrl") or raw.get("url"))
+        if raw.get("error"):
+            if input_handle:
+                by_handle[input_handle] = {"status": "DELETED", "user_id": None, "username": None}
+            continue
 
-    tasks = [check_one(h) for h in handles]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    
-    status_map = {}
-    for res in results:
-        if isinstance(res, tuple):
-            h, st = res
-            status_map[h] = st
-        elif isinstance(res, Exception):
-            pass
+        norm_prof = normalize_profile(raw)
+        prof_id = str(norm_prof.get("id") or "").strip()
+        live_username = str(norm_prof.get("username") or "").strip().lstrip("@")
+        if prof_id and live_username:
+            entry = {"status": "VALID", "user_id": prof_id, "username": live_username}
+            by_handle[live_username.lower()] = entry
+            if input_handle:
+                by_handle[input_handle] = entry
+
+    status_map: Dict[str, Dict[str, Any]] = {}
+    for handle in handles:
+        key = handle.strip().lower().lstrip("@")
+        if key in by_handle:
+            status_map[handle] = by_handle[key]
+        elif run_status == "SUCCEEDED":
+            status_map[handle] = {"status": "DELETED", "user_id": None, "username": None}
+        else:
+            status_map[handle] = {"status": "UNVERIFIED", "user_id": None, "username": key}
     return status_map
 
 
-async def analyze_google_sheets(db: AsyncSession, source: str = "dedicated") -> Dict[str, Any]:
+def check_instagram_handle_live_sync(
+    handle: str,
+    apify_token: Optional[str] = None,
+) -> Dict[str, Any]:
+    clean_h = handle.strip().lower().lstrip('@')
+    if not is_valid_ig_handle(clean_h):
+        return {"status": "INVALID", "user_id": None, "username": None}
+
+    effective_token = (apify_token or "").strip() or (get_settings().apify_token or "").strip()
+    if not effective_token:
+        return {"status": "UNVERIFIED", "user_id": None, "username": clean_h}
+
+    try:
+        res_map = _verify_handles_via_apify_sync([clean_h], effective_token)
+        return res_map.get(clean_h, {"status": "UNVERIFIED", "user_id": None, "username": clean_h})
+    except Exception as exc:
+        logger.warning("Single handle Apify check failed for @%s: %s", clean_h, exc)
+        return {"status": "UNVERIFIED", "user_id": None, "username": clean_h}
+
+
+async def check_handles_live_concurrent(
+    handles: List[str],
+    apify_token: Optional[str] = None,
+) -> Dict[str, Dict[str, Any]]:
+    if not handles:
+        return {}
+
+    settings = get_settings()
+    effective_token = (apify_token or "").strip() or (settings.apify_token or "").strip()
+    if not effective_token:
+        logger.info("No Apify token available for live handle check; treating %d extracted handles as unverified new channels", len(handles))
+        return {
+            h: {"status": "UNVERIFIED", "user_id": None, "username": h.strip().lower().lstrip("@")}
+            for h in handles
+        }
+
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(None, partial(_verify_handles_via_apify_sync, handles, effective_token)),
+            timeout=max(60, int(settings.apify_actor_timeout_seconds)),
+        )
+    except Exception as exc:
+        logger.warning("Apify live check failed during Google Sheets sync preview (%s); falling back to unverified", exc)
+        return {
+            h: {"status": "UNVERIFIED", "user_id": None, "username": h.strip().lower().lstrip("@")}
+            for h in handles
+        }
+
+
+async def analyze_google_sheets(
+    db: AsyncSession,
+    source: str = "dedicated",
+    apify_token: Optional[str] = None,
+) -> Dict[str, Any]:
     loop = asyncio.get_running_loop()
     source_lower = (source or "dedicated").strip().lower()
 
@@ -397,7 +429,10 @@ async def analyze_google_sheets(db: AsyncSession, source: str = "dedicated") -> 
                     })
 
     if candidate_handles_to_check:
-        live_status_map = await check_handles_live_concurrent(list(candidate_handles_to_check))
+        live_status_map = await check_handles_live_concurrent(
+            list(candidate_handles_to_check),
+            apify_token=apify_token,
+        )
     else:
         live_status_map = {}
 
@@ -405,9 +440,10 @@ async def analyze_google_sheets(db: AsyncSession, source: str = "dedicated") -> 
     for item in raw_items:
         if item["case_type"] == "PENDING_CHECK":
             h = item["username"]
-            res_obj = live_status_map.get(h, {"status": "VALID", "user_id": None, "username": None})
-            st = res_obj.get("status", "VALID")
+            res_obj = live_status_map.get(h, {"status": "UNVERIFIED", "user_id": None, "username": h})
+            st = res_obj.get("status", "UNVERIFIED")
             user_id = res_obj.get("user_id")
+            resolved_username = (res_obj.get("username") or h).strip().lstrip("@")
 
             if st == "DELETED":
                 item["case_type"] = "CHANNEL_DELETED"
@@ -424,17 +460,29 @@ async def analyze_google_sheets(db: AsyncSession, source: str = "dedicated") -> 
             else:
                 matched_prof = profile_by_id.get(user_id) if user_id else None
 
-                if matched_prof and matched_prof.username and matched_prof.username.lower() != h.lower():
+                if matched_prof and matched_prof.username and matched_prof.username.lower() != resolved_username.lower():
                     item["case_type"] = "HANDLE_CHANGED"
                     item["status_label"] = "Handle Changed"
                     item["status_color"] = "amber"
                     item["old_username"] = matched_prof.username
+                    item["username"] = resolved_username
+                    item["instagram_url"] = f"https://www.instagram.com/{resolved_username}/"
                     item["can_add"] = False
                     summary["handle_changed"] += 1
+                elif resolved_username.lower() in sp_by_username:
+                    item["case_type"] = "ALREADY_TRACKED"
+                    item["status_label"] = "Already Tracked"
+                    item["status_color"] = "gray"
+                    item["username"] = resolved_username
+                    item["instagram_url"] = f"https://www.instagram.com/{resolved_username}/"
+                    item["can_add"] = False
+                    summary["already_tracked"] += 1
                 else:
                     item["case_type"] = "NEW_CHANNEL"
-                    item["status_label"] = "New Channel"
+                    item["status_label"] = "New Channel" if st == "VALID" else "New Channel (Unverified)"
                     item["status_color"] = "green"
+                    item["username"] = resolved_username
+                    item["instagram_url"] = f"https://www.instagram.com/{resolved_username}/"
                     item["can_add"] = True
                     summary["new_channels"] += 1
         final_items.append(item)

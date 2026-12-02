@@ -3,6 +3,7 @@ import logging
 import re
 from functools import partial
 from typing import Any, TypedDict
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
@@ -82,6 +83,12 @@ async def validate_and_resolve_handles(
             }
             # Record handle mapping in history
             await profile_repo.record_handle_history(db, existing_profile.id, norm_handle)
+            # Sync scrape_profiles to updated handle if it differs
+            if display_handle.lower() != norm_handle.lower():
+                await db.execute(
+                    text("UPDATE scrape_profiles SET username = :new_handle WHERE LOWER(username) = :old_handle OR instagram_id = :prof_id")
+                    .bindparams(new_handle=display_handle, old_handle=norm_handle.lower(), prof_id=str(existing_profile.id))
+                )
         else:
             # Case B / C: Missing in DB or missing Instagram ID -> Queue for Apify lookup
             unresolved_handles.append(norm_handle)
@@ -116,6 +123,13 @@ async def validate_and_resolve_handles(
                     profile = await profile_repo.upsert_profile(db, norm_prof)
                     await profile_repo.record_handle_history(db, profile.id, norm_handle)
                     await profile_repo.record_handle_history(db, profile.id, profile.username)
+
+                    # Update scrape_profiles so all future scrapes automatically use the current handle
+                    if profile.username:
+                        await db.execute(
+                            text("UPDATE scrape_profiles SET username = :new_handle WHERE LOWER(username) = :old_handle OR instagram_id = :prof_id")
+                            .bindparams(new_handle=profile.username, old_handle=norm_handle.lower(), prof_id=str(profile.id))
+                        )
 
                     display_handle = profile.username or norm_handle
                     results_by_handle[lower_key] = {

@@ -31,6 +31,7 @@ from backend.schemas.scrape import (
     ApifyRefetchRequest,
     ApifyRefetchRead,
     ScrapeStartRead,
+    ResumePendingPostsRequest,
     ScrapeStatusRead,
     ScrapeRunRead,
     ScrapeRunListResponse,
@@ -818,6 +819,7 @@ async def skip_embedding(run_id: int, db: AsyncSession = Depends(get_db)) -> Scr
 async def resume_pending_posts_for_run(
     run_id: int,
     background: BackgroundTasks,
+    payload: ResumePendingPostsRequest | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> ScrapeStartRead:
     run = await db.get(ScrapeRun, run_id)
@@ -860,7 +862,14 @@ async def resume_pending_posts_for_run(
     data_detail_level = str(resume_payload.get("data_detail_level") or "basicData")
     batch_mode = bool(resume_payload.get("batch_mode", False))
     enable_embeddings = bool(resume_payload.get("enable_embeddings", True))
-    apify_token = resume_payload.get("apify_token")
+    
+    # Allow overriding apify_token when resuming
+    new_token = payload.apify_token.strip() if payload and payload.apify_token and payload.apify_token.strip() else None
+    apify_token = new_token or resume_payload.get("apify_token")
+    if new_token:
+        resume_payload["apify_token"] = new_token
+        await scrape_run_repo.update_run(db, run.id, {"resume_payload": json.dumps(resume_payload)})
+        await db.commit()
 
     background.add_task(
         run_posts_scrape,
@@ -1020,6 +1029,7 @@ from backend.services.google_sheets_sync_service import analyze_google_sheets, a
 
 class GoogleSheetsSyncPreviewRequest(BaseModel):
     source: Optional[str] = "dedicated"
+    apify_token: Optional[str] = None
 
 class GoogleSheetsSyncApplyRequest(BaseModel):
     channels_to_add: list[dict]
@@ -1034,7 +1044,8 @@ async def preview_google_sheets_sync(
 ):
     try:
         selected_source = body.source if (body and body.source) else (source or "dedicated")
-        return await analyze_google_sheets(db, source=selected_source)
+        token = body.apify_token if (body and body.apify_token) else None
+        return await analyze_google_sheets(db, source=selected_source, apify_token=token)
     except Exception as e:
         logger.error("Failed to analyze Google Sheets: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to analyze Google Sheets: {str(e)}")

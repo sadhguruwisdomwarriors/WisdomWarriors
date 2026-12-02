@@ -194,9 +194,11 @@ export const skipEmbedding = (runId: number): Promise<ScrapeRun> =>
     return r.json()
   })
 
-export const resumePendingPosts = (runId: number): Promise<ScrapeStartResponse> =>
+export const resumePendingPosts = (runId: number, apifyToken?: string): Promise<ScrapeStartResponse> =>
   fetch(`${API_URL}/api/scrape/runs/${runId}/resume-pending-posts`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apify_token: apifyToken || null }),
   }).then(async r => {
     if (!r.ok) {
       const err = await r.json().catch(() => ({ detail: "Failed to resume pending profiles" }))

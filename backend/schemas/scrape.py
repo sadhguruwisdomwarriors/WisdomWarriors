@@ -91,6 +91,10 @@ class ScrapeStartRead(BaseModel):
     action: Optional[str] = None
 
 
+class ResumePendingPostsRequest(BaseModel):
+    apify_token: Optional[str] = None
+
+
 class ApifyRefetchRequest(BaseModel):
     stage: Literal["posts", "profiles"]
     include_logs: bool = True
