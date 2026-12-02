@@ -272,8 +272,12 @@ async def validate_handles(
     body: ValidateHandlesRequest,
     db: AsyncSession = Depends(get_db),
 ) -> ValidateHandlesResponseRead:
-    result = await validate_and_resolve_handles(db, body.handles, body.apify_token)
-    return ValidateHandlesResponseRead.model_validate(result)
+    try:
+        result = await validate_and_resolve_handles(db, body.handles, body.apify_token)
+        return ValidateHandlesResponseRead.model_validate(result)
+    except Exception as e:
+        logger.error("Failed to validate handles: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to validate handles: {str(e)}")
 
 
 @router.post("/run", response_model=ScrapeStartRead)

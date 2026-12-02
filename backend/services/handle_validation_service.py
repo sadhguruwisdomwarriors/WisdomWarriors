@@ -3,10 +3,13 @@ import logging
 import re
 from functools import partial
 from typing import Any, TypedDict
-from sqlalchemy import text
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
+from backend.models.profile import Profile
+from backend.models.profile_handle_history import ProfileHandleHistory
+from backend.models.scrape_profile import ScrapeProfile
 from backend.repositories import profile_repo
 from backend.services.apify.normalizer import normalize_profile
 from backend.services.apify.profiles_runner import run_profiles_actor
@@ -43,6 +46,52 @@ def normalize_input_handle(raw_handle: str) -> str:
     return cleaned.strip()
 
 
+async def _sync_scrape_profile_handle(
+    db: AsyncSession,
+    old_handle: str,
+    new_handle: str,
+    prof_id: str,
+) -> None:
+    """Safely update scrape_profiles to new_handle, merging any duplicate alias rows."""
+    old_lower = (old_handle or "").strip().lstrip("@").lower()
+    new_lower = (new_handle or "").strip().lstrip("@").lower()
+    if not new_lower:
+        return
+
+    match_usernames = {u for u in (old_lower, new_lower) if u}
+    stmt = (
+        select(ScrapeProfile)
+        .where(
+            or_(
+                func.lower(ScrapeProfile.username).in_(match_usernames),
+                ScrapeProfile.instagram_id == prof_id,
+                ScrapeProfile.instagram_user_id == prof_id,
+            )
+        )
+        .order_by(ScrapeProfile.id.asc())
+    )
+    matched_rows = list((await db.execute(stmt)).scalars().all())
+    if not matched_rows:
+        return
+
+    kept = next((r for r in matched_rows if (r.username or "").strip().lower() == new_lower), matched_rows[0])
+    for row in matched_rows:
+        if row.id == kept.id:
+            continue
+        if not kept.category and row.category:
+            kept.category = row.category
+        if not kept.grade and row.grade:
+            kept.grade = row.grade
+        await db.delete(row)
+
+    # Flush deletions first so updating kept.username cannot hit scrape_profiles_username_key
+    await db.flush()
+    kept.username = new_handle
+    kept.instagram_id = prof_id
+    kept.instagram_user_id = prof_id
+    await db.flush()
+
+
 async def validate_and_resolve_handles(
     db: AsyncSession,
     handles: list[str],
@@ -62,33 +111,72 @@ async def validate_and_resolve_handles(
             normalized_to_submitted[lower_key] = norm
 
     distinct_handles = list(normalized_to_submitted.values())
+    distinct_lower = [h.lower() for h in distinct_handles]
 
-    # Step 2: Search Database First
+    # Step 2: Bulk database + history lookup first (avoids per-handle query round-trips)
+    profile_by_lower: dict[str, Profile] = {}
+    history_rows_by_lower: dict[str, str] = {}
+    existing_history_pairs: set[tuple[str, str]] = set()
+
+    if distinct_lower:
+        direct_res = await db.execute(
+            select(Profile).where(func.lower(Profile.username).in_(distinct_lower))
+        )
+        for prof in direct_res.scalars().all():
+            if prof.username:
+                profile_by_lower[prof.username.lower()] = prof
+
+        hist_res = await db.execute(
+            select(ProfileHandleHistory).where(func.lower(ProfileHandleHistory.handle).in_(distinct_lower))
+        )
+        missing_profile_ids: set[str] = set()
+        for h_row in hist_res.scalars().all():
+            if h_row.handle and h_row.profile_id:
+                h_lower = h_row.handle.lower()
+                history_rows_by_lower[h_lower] = str(h_row.profile_id)
+                existing_history_pairs.add((str(h_row.profile_id), h_lower))
+                if h_lower not in profile_by_lower:
+                    missing_profile_ids.add(str(h_row.profile_id))
+
+        profile_by_id: dict[str, Profile] = {str(p.id): p for p in profile_by_lower.values() if p.id}
+        if missing_profile_ids:
+            hist_profs_res = await db.execute(
+                select(Profile).where(Profile.id.in_(missing_profile_ids))
+            )
+            for prof in hist_profs_res.scalars().all():
+                if prof.id:
+                    profile_by_id[str(prof.id)] = prof
+    else:
+        profile_by_id = {}
+
     for norm_handle in distinct_handles:
         lower_key = norm_handle.lower()
-        existing_profile = await profile_repo.get_profile_by_handle_or_history(db, norm_handle)
-        
+        existing_profile = profile_by_lower.get(lower_key)
+        if existing_profile is None:
+            mapped_pid = history_rows_by_lower.get(lower_key)
+            if mapped_pid:
+                existing_profile = profile_by_id.get(mapped_pid)
+
         if existing_profile is not None and existing_profile.id:
             # Case A: Found in DB with valid Instagram ID
+            prof_id = str(existing_profile.id)
             display_handle = existing_profile.username or norm_handle
             results_by_handle[lower_key] = {
                 "submitted_handle": norm_handle,
                 "normalized_handle": norm_handle,
                 "status": "FOUND",
-                "instagram_id": str(existing_profile.id),
+                "instagram_id": prof_id,
                 "current_handle": display_handle,
                 "source": "database",
                 "instagram_url": f"https://instagram.com/{display_handle}",
                 "error_message": None,
             }
-            # Record handle mapping in history
-            await profile_repo.record_handle_history(db, existing_profile.id, norm_handle)
-            # Sync scrape_profiles to updated handle if it differs
-            if display_handle.lower() != norm_handle.lower():
-                await db.execute(
-                    text("UPDATE scrape_profiles SET username = :new_handle WHERE LOWER(username) = :old_handle OR instagram_id = :prof_id")
-                    .bindparams(new_handle=display_handle, old_handle=norm_handle.lower(), prof_id=str(existing_profile.id))
-                )
+            if (prof_id, lower_key) not in existing_history_pairs:
+                await profile_repo.record_handle_history(db, prof_id, norm_handle)
+                existing_history_pairs.add((prof_id, lower_key))
+
+            if display_handle.lower() != lower_key:
+                await _sync_scrape_profile_handle(db, norm_handle, display_handle, prof_id)
         else:
             # Case B / C: Missing in DB or missing Instagram ID -> Queue for Apify lookup
             unresolved_handles.append(norm_handle)
@@ -124,12 +212,8 @@ async def validate_and_resolve_handles(
                     await profile_repo.record_handle_history(db, profile.id, norm_handle)
                     await profile_repo.record_handle_history(db, profile.id, profile.username)
 
-                    # Update scrape_profiles so all future scrapes automatically use the current handle
                     if profile.username:
-                        await db.execute(
-                            text("UPDATE scrape_profiles SET username = :new_handle WHERE LOWER(username) = :old_handle OR instagram_id = :prof_id")
-                            .bindparams(new_handle=profile.username, old_handle=norm_handle.lower(), prof_id=str(profile.id))
-                        )
+                        await _sync_scrape_profile_handle(db, norm_handle, profile.username, str(profile.id))
 
                     display_handle = profile.username or norm_handle
                     results_by_handle[lower_key] = {

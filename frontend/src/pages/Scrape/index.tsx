@@ -76,11 +76,15 @@ export default function ScrapePage() {
         }
       }
 
-      // Replace old handles with new live handles directly in the list
-      const updatedUsernames = usernames.map(u => {
-        const clean = u.toLowerCase().trim().replace(/^@/, "")
-        return handleMap.get(clean) || u
-      })
+      // Replace old handles with new live handles directly in the list (preserving order, deduplicated)
+      const updatedUsernames = Array.from(
+        new Set(
+          usernames.map(u => {
+            const clean = u.toLowerCase().trim().replace(/^@/, "")
+            return handleMap.get(clean) || u
+          })
+        )
+      )
 
       // Update the textarea immediately so the user sees the new handles on screen
       setProfilesText(updatedUsernames.join("\n"))

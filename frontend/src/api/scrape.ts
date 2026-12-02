@@ -144,7 +144,13 @@ export const validateHandles = (handles: string[], apifyToken?: string): Promise
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ handles, apify_token: apifyToken }),
-  }).then(r => r.json())
+  }).then(async r => {
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({ detail: `HTTP ${r.status} while validating handles` }))
+      throw new Error(err.detail || "Failed to validate handles")
+    }
+    return r.json()
+  })
 
 export const triggerCombinedScrape = (body: CombinedScrapeRequest): Promise<ScrapeStartResponse> =>
   fetch(`${API_URL}/api/scrape/run/combined`, {
