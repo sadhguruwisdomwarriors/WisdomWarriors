@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { fetchDashboard, fetchMicroUnits, type MicroUnit } from "../../api/microUnits";
+import { fetchDashboard, fetchMicroUnits, refreshMicroUnitHandles, type MicroUnit } from "../../api/microUnits";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
-import { Award, Film, Users, Plus, ExternalLink } from "lucide-react";
+import { Award, Film, Users, Plus, ExternalLink, RefreshCw } from "lucide-react";
 import ManageChannelsModal from "./ManageChannelsModal";
 import { getInstagramUrl, getYoutubeUrl } from "../../utils/urlHelpers";
 
@@ -40,7 +40,22 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
   const activeUnitId = unitIdOverride || (id ? parseInt(id, 10) : undefined);
   const [year, setYear] = useState<number>(new Date().getFullYear());
   const [showManageModal, setShowManageModal] = useState(false);
+  const [isRefreshingHandles, setIsRefreshingHandles] = useState(false);
   const queryClient = useQueryClient();
+
+  const handleRefreshHandles = async () => {
+    if (!activeUnitId || isRefreshingHandles) return;
+    setIsRefreshingHandles(true);
+    try {
+      await refreshMicroUnitHandles({ unit_id: activeUnitId, resolve_all_ig: true });
+      await queryClient.invalidateQueries({ queryKey: ["microUnitDashboard", activeUnitId, year] });
+      await queryClient.invalidateQueries({ queryKey: ["microUnits"] });
+    } catch (err: any) {
+      console.warn("Refresh handles failed:", err);
+    } finally {
+      setIsRefreshingHandles(false);
+    }
+  };
 
   const { data: dashboard, isLoading, error } = useQuery({
     queryKey: ["microUnitDashboard", activeUnitId, year],
@@ -134,6 +149,15 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={handleRefreshHandles}
+            disabled={isRefreshingHandles}
+            className="flex items-center gap-1.5 px-3 py-2 bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-emerald-300 border border-emerald-800/50 rounded-xl text-xs sm:text-sm font-medium transition-all flex-shrink-0"
+            title="Sync latest YouTube & Instagram handles for this unit"
+          >
+            <RefreshCw size={14} className={isRefreshingHandles ? "animate-spin" : ""} />
+            <span>{isRefreshingHandles ? "Refreshing..." : "Refresh Handles"}</span>
+          </button>
           <button
             onClick={() => setShowManageModal(true)}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-purple-700 to-indigo-600 hover:from-purple-600 hover:to-indigo-500 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-md shadow-purple-950 transition-all flex-shrink-0"
@@ -277,13 +301,18 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
                                     <div key={idx} className="bg-gray-900/80 border border-gray-800/80 rounded-lg p-2 text-xs space-y-0.5">
                                       <div className="font-semibold text-gray-200 truncate">
                                         <a
-                                          href={getYoutubeUrl(yt.channel_id || yt.title)}
+                                          href={getYoutubeUrl(yt.channel_id || yt.title, yt.channel_handle)}
                                           target="_blank"
                                           rel="noopener noreferrer"
                                           className="text-gray-200 hover:text-red-400 font-semibold truncate flex items-center justify-between gap-1 group transition-colors"
-                                          title={`Open YouTube Channel: ${yt.title}`}
+                                          title={`Open YouTube Channel: ${yt.title}${yt.channel_handle ? ` (${yt.channel_handle})` : ""}`}
                                         >
-                                          <span className="truncate group-hover:underline">{yt.title}</span>
+                                          <span className="truncate group-hover:underline">
+                                            {yt.title}
+                                            {yt.channel_handle ? (
+                                              <span className="text-[10px] text-gray-400 font-normal ml-1">({yt.channel_handle})</span>
+                                            ) : null}
+                                          </span>
                                           <ExternalLink size={10} className="text-gray-500 group-hover:text-red-400 flex-shrink-0 opacity-70 group-hover:opacity-100 transition-all" />
                                         </a>
                                       </div>

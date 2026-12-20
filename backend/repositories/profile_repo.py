@@ -4,6 +4,118 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.models.profile import Profile
 from backend.models.profile_snapshot import ProfileSnapshot
 from backend.models.profile_handle_history import ProfileHandleHistory
+from backend.models.scrape_profile import ScrapeProfile
+from backend.models.micro_unit_channel import MicroUnitChannel
+from backend.models.monthly_channel_metric import MonthlyChannelMetric
+
+
+def is_numeric_ig_id(val: Optional[str]) -> bool:
+    """Return True if val looks like a real Instagram numeric user ID (>=6 digits)."""
+    s = str(val or "").strip()
+    return bool(s and s.isdigit() and len(s) >= 6)
+
+
+async def sync_channel_handles_by_identity(
+    db: AsyncSession,
+    profile_id: str,
+    new_username: str,
+    old_username: Optional[str] = None,
+) -> None:
+    """Cascade a profile handle update into micro_unit_channels and monthly_channel_metrics."""
+    clean_pid = str(profile_id or "").strip()
+    clean_new = (new_username or "").strip().lstrip("@")
+    if not clean_new:
+        return
+    new_lower = clean_new.lower()
+    old_lower = (old_username or "").strip().lstrip("@").lower()
+    alias_lowers = {h for h in (old_lower, new_lower) if h}
+
+    if is_numeric_ig_id(clean_pid):
+        await record_handle_history(db, clean_pid, clean_new)
+        if old_lower:
+            await record_handle_history(db, clean_pid, old_lower)
+        # Also gather all known historical aliases for this numeric ID
+        hist_res = await db.execute(
+            select(ProfileHandleHistory.handle).where(ProfileHandleHistory.profile_id == clean_pid)
+        )
+        for (h_val,) in hist_res.all():
+            if h_val:
+                alias_lowers.add(h_val.strip().lstrip("@").lower())
+
+    conds = [func.lower(MicroUnitChannel.username).in_(alias_lowers)]
+    if is_numeric_ig_id(clean_pid):
+        conds.append(MicroUnitChannel.instagram_id == clean_pid)
+
+    mu_res = await db.execute(
+        select(MicroUnitChannel).where(
+            func.upper(MicroUnitChannel.platform) == "INSTAGRAM",
+            or_(*conds),
+        )
+    )
+    for ch in mu_res.scalars().all():
+        if is_numeric_ig_id(clean_pid):
+            ch.instagram_id = clean_pid
+        ch.username = clean_new
+        ch.channel_handle = f"@{clean_new}"
+        cur_title = (ch.channel_title or "").strip()
+        cur_title_lower = cur_title.lstrip("@").lower()
+        if not cur_title or cur_title_lower in alias_lowers:
+            ch.channel_title = f"@{clean_new}"
+
+    if is_numeric_ig_id(clean_pid):
+        mcm_res = await db.execute(
+            select(MonthlyChannelMetric).where(MonthlyChannelMetric.instagram_id == clean_pid)
+        )
+        for m in mcm_res.scalars().all():
+            m.username = clean_new
+    await db.flush()
+
+
+async def resolve_ig_identity(
+    db: AsyncSession,
+    raw_handle: str,
+    raw_id: Optional[str] = None,
+) -> tuple[Optional[str], str, Optional[str]]:
+    """
+    Resolve (numeric_instagram_id, latest_handle, full_name) from profiles,
+    profile_handle_history, and scrape_profiles.
+    """
+    clean_handle = (raw_handle or "").strip().lstrip("@")
+    clean_lower = clean_handle.lower()
+    raw_id_str = str(raw_id or "").strip()
+
+    profile: Optional[Profile] = None
+    if is_numeric_ig_id(raw_id_str):
+        profile = await db.get(Profile, raw_id_str)
+    if profile is None and clean_lower:
+        profile = await get_profile_by_handle_or_history(db, clean_lower)
+
+    if profile is not None:
+        prof_id = str(profile.id).strip()
+        latest_handle = (profile.username or clean_handle).strip().lstrip("@")
+        if is_numeric_ig_id(prof_id):
+            return prof_id, latest_handle, profile.full_name
+
+    # Check ScrapeProfile for an existing numeric instagram_id / instagram_user_id
+    sp_conds = []
+    if clean_lower:
+        sp_conds.append(func.lower(ScrapeProfile.username) == clean_lower)
+    if is_numeric_ig_id(raw_id_str):
+        sp_conds.append(ScrapeProfile.instagram_id == raw_id_str)
+        sp_conds.append(ScrapeProfile.instagram_user_id == raw_id_str)
+
+    if sp_conds:
+        sp_res = await db.execute(select(ScrapeProfile).where(or_(*sp_conds)).limit(1))
+        sp = sp_res.scalars().first()
+        if sp is not None:
+            for cand in (sp.instagram_id, sp.instagram_user_id):
+                if is_numeric_ig_id(cand):
+                    prof_by_sp = await db.get(Profile, str(cand).strip())
+                    if prof_by_sp is not None:
+                        return str(prof_by_sp.id).strip(), (prof_by_sp.username or clean_handle).strip().lstrip("@"), prof_by_sp.full_name
+                    return str(cand).strip(), (sp.username or clean_handle).strip().lstrip("@"), None
+
+    return None, clean_handle, (profile.full_name if profile is not None else None)
 
 
 async def record_handle_history(db: AsyncSession, profile_id: str, handle: str) -> None:
@@ -25,6 +137,7 @@ async def upsert_profile(db: AsyncSession, data: dict) -> Profile:
     profile_id = str(data.get("id", "")).strip()
     new_username = data.get("username", "").strip()
 
+    old_username: Optional[str] = None
     profile = await db.get(Profile, profile_id) if profile_id else None
     if profile is None:
         profile = Profile(**data)
@@ -39,6 +152,13 @@ async def upsert_profile(db: AsyncSession, data: dict) -> Profile:
     await db.flush()
     if profile_id and new_username:
         await record_handle_history(db, profile_id, new_username)
+        if is_numeric_ig_id(profile_id):
+            await sync_channel_handles_by_identity(
+                db,
+                profile_id=profile_id,
+                new_username=new_username,
+                old_username=old_username,
+            )
     return profile
 
 

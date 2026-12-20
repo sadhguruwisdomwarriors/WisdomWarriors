@@ -90,6 +90,12 @@ async def _sync_scrape_profile_handle(
     kept.instagram_id = prof_id
     kept.instagram_user_id = prof_id
     await db.flush()
+    await profile_repo.sync_channel_handles_by_identity(
+        db,
+        profile_id=prof_id,
+        new_username=new_handle,
+        old_username=old_handle,
+    )
 
 
 async def validate_and_resolve_handles(

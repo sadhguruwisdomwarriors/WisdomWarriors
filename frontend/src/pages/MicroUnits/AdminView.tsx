@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Plus, Calculator, UserCheck, Bell, ExternalLink } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus, Calculator, UserCheck, Bell, ExternalLink, RefreshCw } from "lucide-react";
 import { clsx } from "clsx";
-import { fetchMicroUnits, type MicroUnit } from "../../api/microUnits";
+import { fetchMicroUnits, refreshMicroUnitHandles, type MicroUnit } from "../../api/microUnits";
 import { getInstagramUrl, getYoutubeUrl } from "../../utils/urlHelpers";
 import { getMe, getToken, getPendingRegistrations, type User } from "../../api/auth";
 import { Link } from "react-router-dom";
@@ -22,6 +22,30 @@ export default function AdminView() {
   const [selectedUnitId, setSelectedUnitId] = useState<number | undefined>();
   const [channelModalUnit, setChannelModalUnit] = useState<MicroUnit | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isRefreshingHandles, setIsRefreshingHandles] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+
+  const handleRefreshHandles = async () => {
+    if (isRefreshingHandles) return;
+    setIsRefreshingHandles(true);
+    setRefreshMessage(null);
+    try {
+      const res = await refreshMicroUnitHandles({ resolve_all_ig: true });
+      await queryClient.invalidateQueries({ queryKey: ["microUnits"] });
+      await queryClient.invalidateQueries({ queryKey: ["microUnitDashboard"] });
+      const unresolvedText = res.unresolved_ig?.length
+        ? ` • ${res.unresolved_ig.length} IG handle(s) missing numeric ID`
+        : "";
+      setRefreshMessage(
+        `Handles synced: ${res.updated_ig} Instagram & ${res.updated_yt} YouTube update(s)${res.apify_resolved ? ` (${res.apify_resolved} IG checked live)` : ""}${unresolvedText}.`
+      );
+    } catch (err: any) {
+      setRefreshMessage(`Refresh error: ${err?.message || "Failed to refresh handles"}`);
+    } finally {
+      setIsRefreshingHandles(false);
+    }
+  };
 
   const loadUser = async () => {
     if (getToken()) {
@@ -105,6 +129,15 @@ export default function AdminView() {
             </button>
           )}
           <button
+            onClick={handleRefreshHandles}
+            disabled={isRefreshingHandles}
+            className="flex items-center gap-1.5 px-3 py-2 bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-emerald-300 rounded-lg transition-colors border border-emerald-800/50 text-xs sm:text-sm font-medium whitespace-nowrap shadow-sm"
+            title="Sync latest Instagram & YouTube handles and titles across all Micro Units"
+          >
+            <RefreshCw size={15} className={isRefreshingHandles ? "animate-spin" : ""} />
+            {isRefreshingHandles ? "Refreshing Handles..." : "Refresh Handles"}
+          </button>
+          <button
             onClick={() => setShowCreateModal(true)}
             className="flex items-center gap-1.5 px-3 py-2 bg-purple-700 hover:bg-purple-600 text-white rounded-lg transition-colors text-xs sm:text-sm font-medium whitespace-nowrap shadow-sm shadow-purple-900/40"
           >
@@ -113,6 +146,13 @@ export default function AdminView() {
           </button>
         </div>
       </div>
+
+      {refreshMessage && (
+        <div className="bg-emerald-950/50 border border-emerald-700/60 text-emerald-200 rounded-xl px-4 py-2.5 text-xs flex items-center justify-between">
+          <span>{refreshMessage}</span>
+          <button onClick={() => setRefreshMessage(null)} className="text-emerald-400 hover:text-white font-bold px-2">×</button>
+        </div>
+      )}
 
       {/* Admin Notification Banner for Pending Registrations */}
       {pendingRegistrations.length > 0 && (
@@ -184,13 +224,18 @@ export default function AdminView() {
                         )}
                         {isYT ? (
                           <a
-                            href={getYoutubeUrl(channel.username)}
+                            href={getYoutubeUrl(channel.username, channel.channel_handle)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="truncate hover:text-red-400 hover:underline flex items-center gap-1 group transition-colors"
-                            title={`Open YouTube: ${channel.channel_title || channel.username}`}
+                            title={`Open YouTube: ${channel.channel_title || channel.username}${channel.channel_handle ? ` (${channel.channel_handle})` : ""}`}
                           >
-                            <span className="truncate">{channel.channel_title || channel.username}</span>
+                            <span className="truncate">
+                              {channel.channel_title || channel.username}
+                              {channel.channel_handle ? (
+                                <span className="text-[11px] text-gray-400 ml-1">({channel.channel_handle})</span>
+                              ) : null}
+                            </span>
                             <ExternalLink size={10} className="opacity-0 group-hover:opacity-100 flex-shrink-0 text-red-400" />
                           </a>
                         ) : (

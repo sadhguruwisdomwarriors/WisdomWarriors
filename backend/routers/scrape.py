@@ -1003,6 +1003,9 @@ async def update_wisdom_warrior(
     body: ScrapeProfileUpdate,
     db: AsyncSession = Depends(get_db),
 ) -> ScrapeProfileRead:
+    existing_sp = await db.get(ScrapeProfile, profile_id)
+    old_username = existing_sp.username if existing_sp else None
+
     profile = await update_scrape_profile_fields(
         db, profile_id,
         username=body.username if "username" in body.model_fields_set else None,
@@ -1012,6 +1015,23 @@ async def update_wisdom_warrior(
     )
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
+
+    if "username" in body.model_fields_set and profile.username:
+        resolved_pid = next(
+            (str(c).strip() for c in (profile.instagram_id, profile.instagram_user_id) if profile_repo.is_numeric_ig_id(c)),
+            None,
+        )
+        if not resolved_pid and old_username:
+            matched_prof = await profile_repo.get_profile_by_handle_or_history(db, old_username)
+            if matched_prof and profile_repo.is_numeric_ig_id(matched_prof.id):
+                resolved_pid = str(matched_prof.id).strip()
+        await profile_repo.sync_channel_handles_by_identity(
+            db,
+            profile_id=resolved_pid or "",
+            new_username=profile.username,
+            old_username=old_username,
+        )
+
     await db.commit()
     await db.refresh(profile)
     return profile

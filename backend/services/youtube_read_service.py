@@ -132,7 +132,7 @@ async def calculate_youtube_monthly_metrics(
         return {}
 
     metrics_by_channel: dict[str, dict[str, Any]] = {
-        cid: {"views": 0.0, "video_count": 0, "title": ""}
+        cid: {"views": 0.0, "video_count": 0, "title": "", "custom_url": ""}
         for cid in channel_ids
     }
 
@@ -198,6 +198,7 @@ async def calculate_youtube_monthly_metrics(
                            cid_clean in ((r["title"] or "").strip().lower(), (r["custom_url"] or "").strip().lower()):
                             ident_to_internal[cid] = r["id"]
                             metrics_by_channel[cid]["title"] = r["title"] or r["custom_url"] or r["youtube_channel_id"] or cid
+                            metrics_by_channel[cid]["custom_url"] = r["custom_url"] or ""
                             break
 
                 internal_ids = list(set(ident_to_internal.values()))

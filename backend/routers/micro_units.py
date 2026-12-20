@@ -12,9 +12,13 @@ from backend.models.micro_unit_channel import MicroUnitChannel
 from backend.models.monthly_channel_metric import MonthlyChannelMetric
 from backend.models.scrape_run import ScrapeRun
 from backend.models.profile import Profile
+from backend.models.profile_handle_history import ProfileHandleHistory
 from backend.models.scrape_profile import ScrapeProfile
 from backend.models.post_snapshot import PostSnapshot
+from backend.config import get_settings
+from backend.repositories import profile_repo
 from backend.services.auth_service import get_current_user, require_admin, require_admin_or_mu_lead, get_optional_user
+from backend.services.handle_validation_service import validate_and_resolve_handles
 from backend.services.monthly_calculation_service import calculate_monthly_metrics
 from backend.services.youtube_read_service import fetch_available_youtube_channels, calculate_youtube_monthly_metrics
 
@@ -38,6 +42,13 @@ class ChannelAdd(BaseModel):
     instagram_id: Optional[str] = None
     creator_name: Optional[str] = None
     channel_title: Optional[str] = None
+    channel_handle: Optional[str] = None
+
+
+class RefreshHandlesRequest(BaseModel):
+    unit_id: Optional[int] = None
+    apify_token: Optional[str] = None
+    resolve_all_ig: bool = True
 
 class MonthCalculation(BaseModel):
     month: int
@@ -82,6 +93,131 @@ async def auto_calculate_unit_metrics_helper(unit_id: int, db: AsyncSession):
         except Exception as e:
             print(f"Auto-calc warning for {ym}: {e}")
 
+async def _load_ig_lookup(db: AsyncSession):
+    """Load Profile and ProfileHandleHistory lookup tables for fast handle/ID resolution."""
+    prof_res = await db.execute(select(Profile))
+    profs = prof_res.scalars().all()
+    prof_by_id = {str(p.id).strip(): p for p in profs if p.id}
+    prof_by_lower = {p.username.strip().lstrip("@").lower(): p for p in profs if p.username}
+
+    hist_res = await db.execute(select(ProfileHandleHistory))
+    hist_by_lower: dict[str, str] = {}
+    aliases_by_pid: dict[str, set[str]] = defaultdict(set)
+    for h_row in hist_res.scalars().all():
+        if h_row.handle and h_row.profile_id:
+            hl = h_row.handle.strip().lstrip("@").lower()
+            pid = str(h_row.profile_id).strip()
+            hist_by_lower[hl] = pid
+            aliases_by_pid[pid].add(hl)
+    for p in profs:
+        if p.id and p.username:
+            aliases_by_pid[str(p.id).strip()].add(p.username.strip().lstrip("@").lower())
+    return prof_by_id, prof_by_lower, hist_by_lower, aliases_by_pid
+
+
+async def _build_yt_live_map() -> dict[str, dict[str, str]]:
+    """Build lookup from YouTube channel ID / internal ID / handle / title to live metadata."""
+    yt_map: dict[str, dict[str, str]] = {}
+    try:
+        for yc in await fetch_available_youtube_channels():
+            uc_id = str(yc.get("youtube_channel_id") or yc.get("id") or "").strip()
+            title = str(yc.get("title") or "").strip()
+            custom_url = str(yc.get("custom_url") or "").strip()
+            if custom_url and not custom_url.startswith("@"):
+                custom_url = f"@{custom_url}"
+            info = {
+                "youtube_channel_id": uc_id,
+                "title": title or custom_url or uc_id,
+                "custom_url": custom_url,
+            }
+            for raw_k in (yc.get("youtube_channel_id"), yc.get("id"), custom_url, custom_url.lstrip("@"), title):
+                k = str(raw_k or "").strip()
+                if k:
+                    yt_map[k] = info
+                    yt_map[k.lower()] = info
+    except Exception:
+        pass
+    return yt_map
+
+
+def _lookup_yt_live(yt_map: dict[str, dict[str, str]], ch: MicroUnitChannel) -> Optional[dict[str, str]]:
+    for cand in (ch.username, ch.instagram_id, getattr(ch, "channel_handle", None), getattr(ch, "channel_title", None)):
+        s = str(cand or "").strip()
+        if not s:
+            continue
+        hit = yt_map.get(s) or yt_map.get(s.lower()) or yt_map.get(s.lstrip("@").lower())
+        if hit:
+            return hit
+    return None
+
+
+async def _sync_unit_channels_from_live_sources(
+    db: AsyncSession,
+    channels: list[MicroUnitChannel],
+    prof_by_id: dict[str, Profile],
+    prof_by_lower: dict[str, Profile],
+    hist_by_lower: dict[str, str],
+    yt_map: dict[str, dict[str, str]],
+) -> tuple[int, int]:
+    """Persist any resolved Instagram or YouTube handle/title updates back to micro_unit_channels."""
+    updated_ig = 0
+    updated_yt = 0
+    dirty = False
+
+    for c in channels:
+        plat = (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper()
+        if plat == "INSTAGRAM":
+            cur_pid = str(c.instagram_id or "").strip()
+            prof = prof_by_id.get(cur_pid) if profile_repo.is_numeric_ig_id(cur_pid) else None
+            if prof is None and c.username:
+                cl = c.username.strip().lstrip("@").lower()
+                prof = prof_by_lower.get(cl) or prof_by_id.get(hist_by_lower.get(cl, ""))
+            if prof is not None and profile_repo.is_numeric_ig_id(prof.id):
+                live_pid = str(prof.id).strip()
+                live_uname = (prof.username or c.username or "").strip().lstrip("@")
+                live_handle = f"@{live_uname}" if live_uname else None
+                if (
+                    str(c.instagram_id or "").strip() != live_pid
+                    or (live_uname and (c.username or "").strip().lower() != live_uname.lower())
+                    or (live_handle and getattr(c, "channel_handle", None) != live_handle)
+                ):
+                    c.instagram_id = live_pid
+                    if live_uname:
+                        c.username = live_uname
+                        c.channel_handle = live_handle
+                        c.channel_title = live_handle
+                    updated_ig += 1
+                    dirty = True
+        else:
+            yt_info = _lookup_yt_live(yt_map, c)
+            if yt_info:
+                live_uc_id = yt_info["youtube_channel_id"]
+                live_title = yt_info["title"]
+                live_handle = yt_info["custom_url"]
+                if (
+                    (live_uc_id and (c.username or "").strip() != live_uc_id)
+                    or (live_uc_id and (c.instagram_id or "").strip() != live_uc_id)
+                    or (live_title and (c.channel_title or "").strip() != live_title)
+                    or (live_handle and (getattr(c, "channel_handle", None) or "").strip() != live_handle)
+                ):
+                    if live_uc_id:
+                        c.username = live_uc_id
+                        c.instagram_id = live_uc_id
+                    if live_title:
+                        c.channel_title = live_title
+                    if live_handle:
+                        c.channel_handle = live_handle
+                    updated_yt += 1
+                    dirty = True
+
+    if dirty:
+        try:
+            await db.commit()
+        except Exception:
+            await db.rollback()
+    return updated_ig, updated_yt
+
+
 @router.get("")
 async def list_micro_units(db: AsyncSession = Depends(get_db), current_user: Optional[User] = Depends(get_optional_user)):
     query = select(MicroUnit).order_by(MicroUnit.unit_number.asc())
@@ -89,26 +225,78 @@ async def list_micro_units(db: AsyncSession = Depends(get_db), current_user: Opt
         query = query.where(MicroUnit.poc_user_id == current_user.id)
     result = await db.execute(query)
     units = result.scalars().all()
+
+    prof_by_id, prof_by_lower, hist_by_lower, _ = await _load_ig_lookup(db)
+    yt_live_map = await _build_yt_live_map()
+
+    unit_ids = [u.id for u in units]
+    all_creators_by_unit: dict[int, list[MicroUnitCreator]] = defaultdict(list)
+    all_channels_by_unit: dict[int, list[MicroUnitChannel]] = defaultdict(list)
+    all_channels: list[MicroUnitChannel] = []
+    if unit_ids:
+        cr_res = await db.execute(
+            select(MicroUnitCreator).where(MicroUnitCreator.micro_unit_id.in_(unit_ids)).order_by(MicroUnitCreator.name.asc())
+        )
+        for cr in cr_res.scalars().all():
+            all_creators_by_unit[cr.micro_unit_id].append(cr)
+
+        ch_res = await db.execute(
+            select(MicroUnitChannel).where(MicroUnitChannel.micro_unit_id.in_(unit_ids))
+        )
+        for ch in ch_res.scalars().all():
+            all_channels_by_unit[ch.micro_unit_id].append(ch)
+            all_channels.append(ch)
+
+    if all_channels:
+        await _sync_unit_channels_from_live_sources(db, all_channels, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map)
+
+    poc_ids = {u.poc_user_id for u in units if u.poc_user_id}
+    users_by_id: dict[int, User] = {}
+    if poc_ids:
+        u_res = await db.execute(select(User).where(User.id.in_(poc_ids)))
+        for u_obj in u_res.scalars().all():
+            users_by_id[u_obj.id] = u_obj
+
     response = []
     for unit in units:
-        # Fetch creators
-        creators_res = await db.execute(
-            select(MicroUnitCreator).where(MicroUnitCreator.micro_unit_id == unit.id).order_by(MicroUnitCreator.name.asc())
-        )
-        creators = creators_res.scalars().all()
+        creators = all_creators_by_unit.get(unit.id, [])
+        channels = all_channels_by_unit.get(unit.id, [])
 
-        channels_result = await db.execute(select(MicroUnitChannel).where(MicroUnitChannel.micro_unit_id == unit.id))
-        channels = channels_result.scalars().all()
-        
         poc = None
         poc_name = None
-        if unit.poc_user_id:
-            user_result = await db.execute(select(User).where(User.id == unit.poc_user_id))
-            user = user_result.scalars().first()
-            if user:
-                poc_name = user.full_name
-                poc = {"id": user.id, "full_name": user.full_name, "email": user.email}
-        
+        if unit.poc_user_id and unit.poc_user_id in users_by_id:
+            user = users_by_id[unit.poc_user_id]
+            poc_name = user.full_name
+            poc = {"id": user.id, "full_name": user.full_name, "email": user.email}
+
+        ch_list_out = []
+        for c in channels:
+            plat = getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM"
+            disp_ig_id = c.instagram_id
+            disp_username = c.username
+            disp_title = getattr(c, "channel_title", None) or c.username
+            disp_handle = getattr(c, "channel_handle", None)
+            if plat.upper() == "INSTAGRAM":
+                if not disp_handle and disp_username:
+                    disp_handle = f"@{disp_username.lstrip('@')}"
+            else:
+                yt_info = _lookup_yt_live(yt_live_map, c)
+                if yt_info:
+                    if yt_info["title"]:
+                        disp_title = yt_info["title"]
+                    if yt_info["custom_url"]:
+                        disp_handle = yt_info["custom_url"]
+            ch_list_out.append({
+                "id": c.id,
+                "creator_id": getattr(c, "creator_id", None),
+                "platform": plat,
+                "instagram_id": disp_ig_id,
+                "username": disp_username,
+                "channel_title": disp_title,
+                "channel_handle": disp_handle,
+                "creator_name": c.creator_name or disp_username
+            })
+
         response.append({
             "id": unit.id,
             "unit_number": unit.unit_number,
@@ -118,20 +306,99 @@ async def list_micro_units(db: AsyncSession = Depends(get_db), current_user: Opt
             "poc_name": poc_name,
             "poc": poc,
             "creators": [{"id": cr.id, "name": cr.name} for cr in creators],
-            "channels": [
-                {
-                    "id": c.id,
-                    "creator_id": getattr(c, "creator_id", None),
-                    "platform": getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM",
-                    "instagram_id": c.instagram_id,
-                    "username": c.username,
-                    "channel_title": getattr(c, "channel_title", None) or c.username,
-                    "creator_name": c.creator_name or c.username
-                } 
-                for c in channels
-            ]
+            "channels": ch_list_out,
         })
     return response
+
+
+@router.post("/refresh-handles")
+async def refresh_micro_unit_handles(
+    body: Optional[RefreshHandlesRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Refresh Instagram & YouTube channel handles/titles for Micro Units and persist updates.
+    Uses Apify profile lookup for Instagram when an Apify token is configured/supplied,
+    and reads latest title + custom_url (@handle) from the YouTube database.
+    """
+    req = body or RefreshHandlesRequest()
+    if req.unit_id is not None:
+        await check_unit_access(req.unit_id, current_user, db)
+        stmt = select(MicroUnitChannel).where(MicroUnitChannel.micro_unit_id == req.unit_id)
+    else:
+        stmt = select(MicroUnitChannel)
+        if current_user.role == "POC":
+            unit_res = await db.execute(select(MicroUnit.id).where(MicroUnit.poc_user_id == current_user.id))
+            allowed_ids = [r[0] for r in unit_res.all()]
+            if not allowed_ids:
+                return {"status": "ok", "updated_ig": 0, "updated_yt": 0, "apify_resolved": 0, "unresolved_ig": []}
+            stmt = stmt.where(MicroUnitChannel.micro_unit_id.in_(allowed_ids))
+
+    channels = list((await db.execute(stmt)).scalars().all())
+    prof_by_id, prof_by_lower, hist_by_lower, _ = await _load_ig_lookup(db)
+    yt_live_map = await _build_yt_live_map()
+
+    updated_ig_db, updated_yt = await _sync_unit_channels_from_live_sources(
+        db, channels, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map
+    )
+
+    # Refresh Instagram handles live via Apify if token is available
+    effective_token = (req.apify_token or "").strip() or (get_settings().apify_token or "").strip()
+    ig_channels = [c for c in channels if (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper() == "INSTAGRAM"]
+    if req.resolve_all_ig:
+        ig_handles_to_check = [c.username.strip().lstrip("@") for c in ig_channels if c.username]
+    else:
+        ig_handles_to_check = [
+            c.username.strip().lstrip("@")
+            for c in ig_channels
+            if c.username and not profile_repo.is_numeric_ig_id(c.instagram_id)
+        ]
+
+    apify_resolved = 0
+    if effective_token and ig_handles_to_check:
+        try:
+            # Query Apify for channels needing live verification (resolve missing IDs or check renames)
+            val_res = await validate_and_resolve_handles(db, ig_handles_to_check, apify_token=effective_token)
+            for item in val_res.get("results", []):
+                if item.get("status") == "FOUND" and profile_repo.is_numeric_ig_id(item.get("instagram_id")):
+                    apify_resolved += 1
+                    live_u = (item.get("current_handle") or item.get("normalized_handle") or "").strip().lstrip("@")
+                    sub_u = (item.get("submitted_handle") or "").strip().lstrip("@")
+                    if live_u:
+                        await profile_repo.sync_channel_handles_by_identity(
+                            db,
+                            profile_id=str(item["instagram_id"]).strip(),
+                            new_username=live_u,
+                            old_username=sub_u,
+                        )
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            # Keep DB/YT sync updates even if Apify fails
+            pass
+
+    # Reload after Apify pass so any newly upserted profiles also backfill legacy rows
+    channels_after = list((await db.execute(stmt)).scalars().all())
+    prof_by_id, prof_by_lower, hist_by_lower, _ = await _load_ig_lookup(db)
+    updated_ig_post, updated_yt_post = await _sync_unit_channels_from_live_sources(
+        db, channels_after, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map
+    )
+
+    unresolved_ig = [
+        c.username
+        for c in channels_after
+        if (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper() == "INSTAGRAM"
+        and not profile_repo.is_numeric_ig_id(c.instagram_id)
+    ]
+
+    return {
+        "status": "ok",
+        "updated_ig": updated_ig_db + updated_ig_post,
+        "updated_yt": updated_yt + updated_yt_post,
+        "apify_resolved": apify_resolved,
+        "unresolved_ig": unresolved_ig,
+    }
 
 @router.post("")
 async def create_micro_unit(request: MicroUnitCreate, db: AsyncSession = Depends(get_db), current_user: User = Depends(require_admin_or_mu_lead)):
@@ -193,43 +460,64 @@ async def delete_creator(id: int, creator_id: int, db: AsyncSession = Depends(ge
 
 @router.get("/profiles")
 async def list_available_profiles(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Profile).order_by(Profile.username.asc()))
-    profiles = result.scalars().all()
-    profiles_dict = {
-        p.username.lower(): {
-            "id": p.id,
-            "username": p.username,
-            "creator_name": p.full_name or p.username
-        }
-        for p in profiles
-    }
-    
+    prof_by_id, prof_by_lower, hist_by_lower, _ = await _load_ig_lookup(db)
+    profiles_dict = {}
+
+    for p in prof_by_id.values():
+        if p.username:
+            u_clean = p.username.strip().lstrip("@")
+            profiles_dict[u_clean.lower()] = {
+                "id": str(p.id).strip(),
+                "username": u_clean,
+                "creator_name": p.full_name or u_clean
+            }
+
     sp_result = await db.execute(select(ScrapeProfile).order_by(ScrapeProfile.username.asc()))
     for sp in sp_result.scalars().all():
-        u_key = sp.username.lower()
-        if u_key not in profiles_dict:
-            profiles_dict[u_key] = {
-                "id": str(sp.id),
-                "username": sp.username,
-                "creator_name": sp.username
+        u_clean = (sp.username or "").strip().lstrip("@")
+        u_key = u_clean.lower()
+        if not u_key:
+            continue
+        # Prefer resolved latest Profile via username, handle history, or stored numeric IG ID
+        prof = prof_by_lower.get(u_key) or prof_by_id.get(hist_by_lower.get(u_key, ""))
+        if prof is None:
+            for cand in (sp.instagram_id, sp.instagram_user_id):
+                if profile_repo.is_numeric_ig_id(cand):
+                    prof = prof_by_id.get(str(cand).strip())
+                    if prof is not None:
+                        break
+        if prof is not None and prof.username and profile_repo.is_numeric_ig_id(prof.id):
+            latest_u = prof.username.strip().lstrip("@")
+            profiles_dict[latest_u.lower()] = {
+                "id": str(prof.id).strip(),
+                "username": latest_u,
+                "creator_name": prof.full_name or latest_u
             }
-            
-    # Include any distinct owner_usernames from post_snapshots
+            continue
+        if u_key not in profiles_dict and u_key not in hist_by_lower:
+            num_id = next((str(c).strip() for c in (sp.instagram_id, sp.instagram_user_id) if profile_repo.is_numeric_ig_id(c)), None)
+            profiles_dict[u_key] = {
+                "id": num_id or "",
+                "username": u_clean,
+                "creator_name": u_clean
+            }
+
+    # Include any distinct owner_usernames from post_snapshots that don't alias an existing profile
     ps_result = await db.execute(
         select(PostSnapshot.owner_username).where(PostSnapshot.owner_username.isnot(None)).distinct()
     )
     for row in ps_result.all():
         u_name = row[0]
         if u_name:
-            u_clean = u_name.strip()
+            u_clean = u_name.strip().lstrip("@")
             u_key = u_clean.lower()
-            if u_key and u_key not in profiles_dict:
+            if u_key and u_key not in profiles_dict and u_key not in hist_by_lower:
                 profiles_dict[u_key] = {
                     "id": u_clean,
                     "username": u_clean,
                     "creator_name": u_clean
                 }
-            
+
     return sorted(list(profiles_dict.values()), key=lambda x: x["username"].lower())
 
 @router.get("/youtube-channels")
@@ -275,6 +563,7 @@ async def add_channel(id: int, request: ChannelAdd, db: AsyncSession = Depends(g
     creator_name = request.creator_name
     creator_id = request.creator_id
     channel_title = request.channel_title
+    channel_handle = request.channel_handle
     
     # If creator_id is provided, get the creator name
     if creator_id:
@@ -295,25 +584,52 @@ async def add_channel(id: int, request: ChannelAdd, db: AsyncSession = Depends(g
         creator_name = cr_obj.name
     
     if platform == "INSTAGRAM":
-        profile_result = await db.execute(select(Profile).where(Profile.username.ilike(clean_username)))
-        profile = profile_result.scalars().first()
-        if profile:
-            if not instagram_id:
-                instagram_id = profile.id
-            if not creator_name:
-                creator_name = profile.full_name
-            if not channel_title:
-                channel_title = f"@{profile.username}"
-                
-        if not instagram_id:
-            instagram_id = clean_username
-        if not channel_title:
+        resolved_pid, resolved_handle, resolved_full_name = await profile_repo.resolve_ig_identity(
+            db, clean_username, instagram_id
+        )
+        # If not yet in profiles/history/scrape_profiles and Apify is configured, fetch live numeric ID
+        if not resolved_pid and clean_username:
+            apify_tok = (get_settings().apify_token or "").strip()
+            if apify_tok:
+                try:
+                    val_res = await validate_and_resolve_handles(db, [clean_username], apify_token=apify_tok)
+                    for item in val_res.get("results", []):
+                        if item.get("status") == "FOUND" and profile_repo.is_numeric_ig_id(item.get("instagram_id")):
+                            resolved_pid = str(item["instagram_id"]).strip()
+                            resolved_handle = (item.get("current_handle") or clean_username).strip().lstrip("@")
+                            break
+                except Exception:
+                    pass
+
+        if resolved_handle:
+            clean_username = resolved_handle
+        if resolved_pid:
+            instagram_id = resolved_pid
             channel_title = f"@{clean_username}"
+            channel_handle = f"@{clean_username}"
+        else:
+            instagram_id = instagram_id if profile_repo.is_numeric_ig_id(instagram_id) else None
+            if not channel_title:
+                channel_title = f"@{clean_username}"
+            if not channel_handle:
+                channel_handle = f"@{clean_username}"
+
+        if not creator_name:
+            creator_name = resolved_full_name
     else:
         # YouTube
+        yt_live_map = await _build_yt_live_map()
+        yt_hit = yt_live_map.get(clean_username) or yt_live_map.get(clean_username.lower()) or yt_live_map.get(clean_username.lstrip("@").lower())
+        if yt_hit:
+            if yt_hit["youtube_channel_id"]:
+                clean_username = yt_hit["youtube_channel_id"]
+            if yt_hit["title"]:
+                channel_title = yt_hit["title"]
+            if yt_hit["custom_url"]:
+                channel_handle = yt_hit["custom_url"]
         if not channel_title:
             channel_title = clean_username
-        if not instagram_id:
+        if not instagram_id or not str(instagram_id).startswith("UC"):
             instagram_id = clean_username
 
     channel = MicroUnitChannel(
@@ -323,6 +639,7 @@ async def add_channel(id: int, request: ChannelAdd, db: AsyncSession = Depends(g
         instagram_id=instagram_id,
         username=clean_username,
         channel_title=channel_title or clean_username,
+        channel_handle=channel_handle,
         creator_name=creator_name or channel_title or clean_username
     )
     db.add(channel)
@@ -403,7 +720,12 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
     explicit_creators = creators_res.scalars().all()
 
     channels_result = await db.execute(select(MicroUnitChannel).where(MicroUnitChannel.micro_unit_id == id))
-    channels = channels_result.scalars().all()
+    channels = list(channels_result.scalars().all())
+
+    prof_by_id, prof_by_lower, hist_by_lower, aliases_by_pid = await _load_ig_lookup(db)
+    yt_live_map = await _build_yt_live_map()
+    if channels:
+        await _sync_unit_channels_from_live_sources(db, channels, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map)
     
     # Identify available months from Instagram calculations
     available_months_set = set()
@@ -430,7 +752,7 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
     yt_channel_ids = [c.username for c in yt_channels]
 
     # Pre-calculate YouTube monthly metrics on-the-fly for available months
-    yt_metrics_cache = {} # [year_month][channel_username] -> {views, video_count, title}
+    yt_metrics_cache = {} # [year_month][channel_username] -> {views, video_count, title, custom_url}
     for ym in available_months:
         try:
             m_num = int(ym.split("-")[1])
@@ -438,6 +760,22 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
             yt_metrics_cache[ym] = yt_res
         except Exception:
             yt_metrics_cache[ym] = {}
+
+    def _resolve_ig_channel_live(ch_obj):
+        pid = str(ch_obj.instagram_id or "").strip()
+        prof = prof_by_id.get(pid)
+        if prof is None and ch_obj.username:
+            cl = str(ch_obj.username).strip().lstrip("@").lower()
+            prof = prof_by_lower.get(cl) or prof_by_id.get(hist_by_lower.get(cl, ""))
+        if prof is not None and profile_repo.is_numeric_ig_id(prof.id):
+            live_pid = str(prof.id).strip()
+            live_uname = (prof.username or ch_obj.username or "").strip().lstrip("@")
+            aliases = set(aliases_by_pid.get(live_pid, set()))
+            if ch_obj.username:
+                aliases.add(str(ch_obj.username).strip().lower().lstrip("@"))
+            return live_pid, live_uname, aliases
+        cl = str(ch_obj.username or "").strip().lower().lstrip("@")
+        return (pid if profile_repo.is_numeric_ig_id(pid) else ch_obj.instagram_id), ch_obj.username, ({cl} if cl else set())
 
     # Group channels by creator
     # If explicit creators exist, initialize them
@@ -471,24 +809,34 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
                     yt_metric = yt_metrics_cache.get(ym, {}).get(ch.username, {})
                     v_views = float(yt_metric.get("views", 0.0) or 0.0)
                     v_count = int(yt_metric.get("video_count", 0) or 0)
-                    title = yt_metric.get("title") or getattr(ch, "channel_title", None) or ch.username
+                    yt_info = _lookup_yt_live(yt_live_map, ch)
+                    title = yt_metric.get("title") or (yt_info["title"] if yt_info else None) or getattr(ch, "channel_title", None) or ch.username
+                    yt_handle = yt_metric.get("custom_url") or (yt_info["custom_url"] if yt_info else None) or getattr(ch, "channel_handle", None) or ""
+                    if yt_handle and not yt_handle.startswith("@"):
+                        yt_handle = f"@{yt_handle}"
                     creator_yt_views += v_views
                     creator_videos += v_count
                     yt_ch_data.append({
                         "id": ch.id,
                         "channel_id": ch.username,
                         "title": title,
+                        "channel_handle": yt_handle,
                         "views": v_views,
                         "videos": v_count,
                     })
                 else:
                     # Instagram
-                    metric = ig_metrics_map.get(ch.instagram_id, {}).get(ym)
-                    if not metric and ch.instagram_id and str(ch.instagram_id).startswith("sp_"):
-                        metric = ig_metrics_map.get(str(ch.instagram_id)[3:], {}).get(ym)
+                    live_pid, live_uname, ig_aliases = _resolve_ig_channel_live(ch)
+                    metric = ig_metrics_map.get(live_pid, {}).get(ym) if live_pid else None
+                    if not metric and ch.instagram_id:
+                        metric = ig_metrics_map.get(ch.instagram_id, {}).get(ym)
+                        if not metric and str(ch.instagram_id).startswith("sp_"):
+                            metric = ig_metrics_map.get(str(ch.instagram_id)[3:], {}).get(ym)
                     if not metric:
-                        clean_u = str(ch.username).strip().lower().lstrip("@")
-                        metric = ig_metrics_map.get(clean_u, {}).get(ym)
+                        for alias_u in [live_uname.strip().lower().lstrip("@"), *sorted(ig_aliases)]:
+                            metric = ig_metrics_map.get(alias_u, {}).get(ym)
+                            if metric:
+                                break
                     
                     ig_views = float(metric.monthly_views if metric else 0.0)
                     ig_reels = int((metric.reels_count if metric and metric.reels_count is not None else (metric.post_count if metric else 0)) or 0)
@@ -496,8 +844,9 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
                     creator_reels += ig_reels
                     ig_ch_data.append({
                         "id": ch.id,
-                        "username": ch.username,
-                        "creator_name": ch.creator_name or ch.username,
+                        "username": live_uname,
+                        "instagram_id": live_pid,
+                        "creator_name": ch.creator_name or live_uname,
                         "views": ig_views,
                         "reels": ig_reels,
                     })
@@ -541,12 +890,17 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
                     "static_post_count": 0,
                 }
             else:
-                metric = ig_metrics_map.get(channel.instagram_id, {}).get(ym)
-                if not metric and channel.instagram_id and str(channel.instagram_id).startswith("sp_"):
-                    metric = ig_metrics_map.get(str(channel.instagram_id)[3:], {}).get(ym)
+                live_pid, live_uname, ig_aliases = _resolve_ig_channel_live(channel)
+                metric = ig_metrics_map.get(live_pid, {}).get(ym) if live_pid else None
+                if not metric and channel.instagram_id:
+                    metric = ig_metrics_map.get(channel.instagram_id, {}).get(ym)
+                    if not metric and str(channel.instagram_id).startswith("sp_"):
+                        metric = ig_metrics_map.get(str(channel.instagram_id)[3:], {}).get(ym)
                 if not metric:
-                    clean_u = str(channel.username).strip().lower().lstrip("@")
-                    metric = ig_metrics_map.get(clean_u, {}).get(ym)
+                    for alias_u in [live_uname.strip().lower().lstrip("@"), *sorted(ig_aliases)]:
+                        metric = ig_metrics_map.get(alias_u, {}).get(ym)
+                        if metric:
+                            break
                 r_count = getattr(metric, "reels_count", None) if metric else 0
                 s_count = getattr(metric, "static_post_count", None) if metric else 0
                 if r_count is None and metric:
@@ -558,15 +912,35 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
                     "static_post_count": s_count or 0,
                 }
                 
-        channels_data.append({
-            "id": channel.id,
-            "platform": platform,
-            "instagram_id": channel.instagram_id,
-            "username": channel.username,
-            "channel_title": getattr(channel, "channel_title", None) or channel.username,
-            "creator_name": channel.creator_name or channel.username,
-            "months": months_data
-        })
+        if platform == "YOUTUBE":
+            yt_info = _lookup_yt_live(yt_live_map, channel)
+            yt_live_t = next((yt_metrics_cache.get(m, {}).get(channel.username, {}).get("title") for m in available_months if yt_metrics_cache.get(m, {}).get(channel.username, {}).get("title")), None)
+            yt_live_h = next((yt_metrics_cache.get(m, {}).get(channel.username, {}).get("custom_url") for m in available_months if yt_metrics_cache.get(m, {}).get(channel.username, {}).get("custom_url")), None)
+            disp_h = yt_live_h or (yt_info["custom_url"] if yt_info else None) or getattr(channel, "channel_handle", None) or ""
+            if disp_h and not disp_h.startswith("@"):
+                disp_h = f"@{disp_h}"
+            channels_data.append({
+                "id": channel.id,
+                "platform": platform,
+                "instagram_id": channel.instagram_id,
+                "username": channel.username,
+                "channel_title": yt_live_t or (yt_info["title"] if yt_info else None) or getattr(channel, "channel_title", None) or channel.username,
+                "channel_handle": disp_h,
+                "creator_name": channel.creator_name or channel.username,
+                "months": months_data
+            })
+        else:
+            live_pid, live_uname, _ = _resolve_ig_channel_live(channel)
+            channels_data.append({
+                "id": channel.id,
+                "platform": platform,
+                "instagram_id": live_pid,
+                "username": live_uname,
+                "channel_title": f"@{live_uname}" if (live_pid and profile_repo.is_numeric_ig_id(live_pid)) else (getattr(channel, "channel_title", None) or live_uname),
+                "channel_handle": f"@{live_uname}" if live_uname else None,
+                "creator_name": channel.creator_name or live_uname,
+                "months": months_data
+            })
         
     return {
         "unit": {"id": unit.id, "name": unit.name, "poc": poc_name},

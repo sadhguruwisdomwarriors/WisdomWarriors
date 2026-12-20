@@ -23,6 +23,7 @@ export interface MicroUnitChannel {
   instagram_id?: string;
   username: string;
   channel_title?: string;
+  channel_handle?: string;
   creator_name: string;
 }
 
@@ -62,6 +63,7 @@ export interface DashboardChannel {
   instagram_id?: string;
   username: string;
   channel_title?: string;
+  channel_handle?: string;
   creator_name: string;
   months: Record<string, ChannelMonthData>;
 }
@@ -70,6 +72,7 @@ export interface CreatorYoutubeChannel {
   id: number;
   channel_id: string;
   title: string;
+  channel_handle?: string;
   views: number;
   videos: number;
 }
@@ -191,6 +194,7 @@ export async function addChannel(
     instagram_id?: string; 
     creator_name?: string;
     channel_title?: string;
+    channel_handle?: string;
   }
 ): Promise<MicroUnitChannel> {
   const res = await fetch(`${API_URL}/api/micro-units/${unitId}/channels`, {
@@ -277,4 +281,31 @@ export async function autoCalculateUnitMetrics(unitId: number): Promise<{ status
     headers: authHeaders(),
   });
   return handleResponse<{ status: string; message: string }>(res);
+}
+
+export interface RefreshHandlesResult {
+  status: string;
+  updated_ig: number;
+  updated_yt: number;
+  apify_resolved: number;
+  unresolved_ig: string[];
+}
+
+export async function refreshMicroUnitHandles(options?: {
+  unit_id?: number;
+  resolve_all_ig?: boolean;
+}): Promise<RefreshHandlesResult> {
+  const storedToken = typeof window !== "undefined"
+    ? window.localStorage.getItem("wisdom-warriors.apify-token")?.trim()
+    : undefined;
+  const res = await fetch(`${API_URL}/api/micro-units/refresh-handles`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify({
+      ...(options?.unit_id !== undefined ? { unit_id: options.unit_id } : {}),
+      resolve_all_ig: options?.resolve_all_ig ?? true,
+      ...(storedToken ? { apify_token: storedToken } : {}),
+    }),
+  });
+  return handleResponse<RefreshHandlesResult>(res);
 }

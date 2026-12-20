@@ -10,5 +10,6 @@ class MicroUnitChannel(Base):
     instagram_id = Column(Text, nullable=True)
     username = Column(Text, nullable=False) # IG handle or YouTube channel ID / handle
     channel_title = Column(Text, nullable=True) # Display title for YouTube channel or creator
+    channel_handle = Column(Text, nullable=True) # Live @handle (YouTube custom_url or IG handle)
     creator_name = Column(Text, nullable=True) # Grouping creator name (e.g. Sanjeev Yogii)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

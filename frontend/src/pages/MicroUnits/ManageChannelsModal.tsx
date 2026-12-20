@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, X, UserPlus, Users, ChevronDown, ChevronUp, Search, ExternalLink } from "lucide-react";
+import { Plus, Trash2, X, UserPlus, Users, ChevronDown, ChevronUp, Search, ExternalLink, RefreshCw } from "lucide-react";
 import { getInstagramUrl, getYoutubeUrl } from "../../utils/urlHelpers";
 import { 
   addCreator,
@@ -10,6 +10,7 @@ import {
   fetchAvailableProfiles, 
   fetchAvailableYoutubeChannels,
   autoCalculateUnitMetrics,
+  refreshMicroUnitHandles,
   type MicroUnit 
 } from "../../api/microUnits";
 
@@ -45,8 +46,23 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
   const [selectedYtChannel, setSelectedYtChannel] = useState("");
   const [ytSearchTerm, setYtSearchTerm] = useState("");
   const [isCalculating, setIsCalculating] = useState(false);
+  const [isRefreshingHandles, setIsRefreshingHandles] = useState(false);
 
   const queryClient = useQueryClient();
+
+  const handleRefreshUnitHandles = async () => {
+    if (isRefreshingHandles) return;
+    setIsRefreshingHandles(true);
+    try {
+      await refreshMicroUnitHandles({ unit_id: unit.id, resolve_all_ig: true });
+      await queryClient.invalidateQueries({ queryKey: ["microUnits"] });
+      await queryClient.invalidateQueries({ queryKey: ["microUnitDashboard"] });
+    } catch (err: any) {
+      alert(`Error refreshing handles: ${err?.message || "Failed"}`);
+    } finally {
+      setIsRefreshingHandles(false);
+    }
+  };
 
   const handleDone = async () => {
     setIsCalculating(true);
@@ -105,6 +121,7 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
       instagram_id?: string; 
       creator_name?: string;
       channel_title?: string;
+      channel_handle?: string;
     }) => addChannel(unit.id, body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["microUnits"] });
@@ -161,6 +178,7 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
           instagram_id: yt.youtube_channel_id || yt.id,
           creator_name: creatorName || yt.title || "YouTube Creator",
           channel_title: yt.title,
+          channel_handle: yt.custom_url || "",
         });
       }
     }
@@ -241,12 +259,24 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
               Add Content Creators & POC channels, then assign multiple YouTube and Instagram accounts to each
             </p>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-colors"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRefreshUnitHandles}
+              disabled={isRefreshingHandles}
+              className="px-2.5 py-1.5 bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-emerald-300 border border-emerald-800/50 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors"
+              title="Refresh Instagram & YouTube handles/titles for this unit"
+            >
+              <RefreshCw size={13} className={isRefreshingHandles ? "animate-spin" : ""} />
+              {isRefreshingHandles ? "Refreshing..." : "Refresh Handles"}
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-colors"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
         <div className="overflow-y-auto flex-1 pr-1 space-y-5">
@@ -427,13 +457,18 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
                                     )}
                                     {isYT ? (
                                       <a
-                                        href={getYoutubeUrl(ch.username)}
+                                        href={getYoutubeUrl(ch.username, ch.channel_handle)}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="text-gray-200 hover:text-red-400 font-medium truncate flex items-center gap-1 group transition-colors"
-                                        title={`Open YouTube: ${ch.channel_title || ch.username}`}
+                                        title={`Open YouTube: ${ch.channel_title || ch.username}${ch.channel_handle ? ` (${ch.channel_handle})` : ""}`}
                                       >
-                                        <span className="truncate group-hover:underline">{ch.channel_title || ch.username}</span>
+                                        <span className="truncate group-hover:underline">
+                                          {ch.channel_title || ch.username}
+                                          {ch.channel_handle ? (
+                                            <span className="text-[11px] text-gray-400 ml-1">({ch.channel_handle})</span>
+                                          ) : null}
+                                        </span>
                                         <ExternalLink size={10} className="text-gray-500 group-hover:text-red-400 flex-shrink-0 opacity-70 group-hover:opacity-100 transition-all" />
                                       </a>
                                     ) : (
