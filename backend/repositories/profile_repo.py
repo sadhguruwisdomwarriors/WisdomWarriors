@@ -1,7 +1,8 @@
 from typing import Optional, Sequence
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, update, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.models.profile import Profile
+from backend.models.post import Post
 from backend.models.profile_snapshot import ProfileSnapshot
 from backend.models.profile_handle_history import ProfileHandleHistory
 from backend.models.scrape_profile import ScrapeProfile
@@ -120,7 +121,7 @@ async def resolve_ig_identity(
 
 async def record_handle_history(db: AsyncSession, profile_id: str, handle: str) -> None:
     clean_handle = (handle or "").strip().lstrip("@").lower()
-    if not clean_handle or not profile_id:
+    if not clean_handle or not profile_id or is_numeric_ig_id(clean_handle):
         return
     existing = await db.execute(
         select(ProfileHandleHistory)
@@ -137,6 +138,26 @@ async def upsert_profile(db: AsyncSession, data: dict) -> Profile:
     profile_id = str(data.get("id", "")).strip()
     new_username = data.get("username", "").strip()
 
+    # Release unique username if held by a different profile row (legacy non-numeric stub or old owner)
+    legacy_stubs_to_delete: list[Profile] = []
+    if profile_id and new_username:
+        conf_res = await db.execute(
+            select(Profile).where(
+                func.lower(Profile.username) == new_username.lower(),
+                Profile.id != profile_id,
+            )
+        )
+        conflicts = list(conf_res.scalars().all())
+        if conflicts:
+            for conf in conflicts:
+                conf_id = str(conf.id).strip()
+                if conf.username:
+                    await record_handle_history(db, conf_id, conf.username)
+                conf.username = f"{new_username}__stale_{conf_id}"
+                if not is_numeric_ig_id(conf_id):
+                    legacy_stubs_to_delete.append(conf)
+            await db.flush()
+
     old_username: Optional[str] = None
     profile = await db.get(Profile, profile_id) if profile_id else None
     if profile is None:
@@ -150,6 +171,33 @@ async def upsert_profile(db: AsyncSession, data: dict) -> Profile:
             await record_handle_history(db, profile_id, old_username)
 
     await db.flush()
+
+    # Merge any legacy non-numeric stub references into the canonical numeric profile row
+    if profile_id and legacy_stubs_to_delete:
+        for stub in legacy_stubs_to_delete:
+            stub_id = str(stub.id).strip()
+            await db.execute(
+                update(Post).where(Post.profile_id == stub_id).values(profile_id=profile_id)
+            )
+            await db.execute(
+                update(ProfileSnapshot)
+                .where(ProfileSnapshot.profile_id == stub_id)
+                .values(profile_id=profile_id)
+            )
+            hist_rows = (
+                await db.execute(
+                    select(ProfileHandleHistory).where(ProfileHandleHistory.profile_id == stub_id)
+                )
+            ).scalars().all()
+            for hr in hist_rows:
+                if hr.handle:
+                    await record_handle_history(db, profile_id, hr.handle)
+            await db.execute(
+                delete(ProfileHandleHistory).where(ProfileHandleHistory.profile_id == stub_id)
+            )
+            await db.delete(stub)
+        await db.flush()
+
     if profile_id and new_username:
         await record_handle_history(db, profile_id, new_username)
         if is_numeric_ig_id(profile_id):
