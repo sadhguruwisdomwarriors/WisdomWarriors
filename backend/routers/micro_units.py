@@ -1,10 +1,13 @@
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from typing import List, Optional
 from collections import defaultdict
-from backend.db.engine import get_db
+from backend.db.engine import AsyncSessionLocal, get_db
 from backend.models.user import User
 from backend.models.micro_unit import MicroUnit
 from backend.models.micro_unit_creator import MicroUnitCreator
@@ -23,6 +26,12 @@ from backend.services.monthly_calculation_service import calculate_monthly_metri
 from backend.services.youtube_read_service import fetch_available_youtube_channels, calculate_youtube_monthly_metrics
 
 router = APIRouter(prefix="/api/micro-units", tags=["micro-units"])
+logger = logging.getLogger(__name__)
+
+_AUTO_REFRESH_COOLDOWN = timedelta(hours=6)
+_AUTO_REFRESH_LAST_AT: dict[str, datetime] = {}
+_AUTO_REFRESH_IN_FLIGHT: set[str] = set()
+_AUTO_REFRESH_TASKS: set[asyncio.Task] = set()
 
 class MicroUnitCreate(BaseModel):
     unit_number: int
@@ -218,6 +227,73 @@ async def _sync_unit_channels_from_live_sources(
     return updated_ig, updated_yt
 
 
+def _collect_ig_lookup_targets(channels: list[MicroUnitChannel], only_missing_numeric: bool = False) -> list[str]:
+    targets: list[str] = []
+    seen: set[str] = set()
+    for c in channels:
+        if (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper() != "INSTAGRAM":
+            continue
+        has_num = profile_repo.is_numeric_ig_id(c.instagram_id)
+        if only_missing_numeric and has_num:
+            continue
+        cand = str(c.instagram_id).strip() if has_num else (c.username or "").strip().lstrip("@")
+        if cand and cand.lower() not in seen:
+            seen.add(cand.lower())
+            targets.append(cand)
+    return targets
+
+
+async def _run_background_ig_refresh(scope_key: str, targets: list[str], apify_token: str) -> None:
+    try:
+        async with AsyncSessionLocal() as bg_db:
+            await validate_and_resolve_handles(bg_db, targets, apify_token=apify_token, force_live=True)
+    except Exception as exc:
+        logger.warning("Background Micro Unit IG handle refresh (%s) failed: %s", scope_key, exc)
+    finally:
+        _AUTO_REFRESH_IN_FLIGHT.discard(scope_key)
+
+
+def _schedule_stale_ig_refresh_if_needed(
+    scope_key: str,
+    channels: list[MicroUnitChannel],
+    prof_by_id: dict[str, Profile],
+) -> None:
+    effective_token = (get_settings().apify_token or "").strip()
+    if not effective_token or not channels or scope_key in _AUTO_REFRESH_IN_FLIGHT:
+        return
+    now = datetime.now(timezone.utc)
+    last_at = _AUTO_REFRESH_LAST_AT.get(scope_key)
+    if last_at and (now - last_at) < _AUTO_REFRESH_COOLDOWN:
+        return
+
+    stale_cutoff = now - _AUTO_REFRESH_COOLDOWN
+    stale_channels: list[MicroUnitChannel] = []
+    for c in channels:
+        if (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper() != "INSTAGRAM":
+            continue
+        pid = str(c.instagram_id or "").strip()
+        prof = prof_by_id.get(pid) if profile_repo.is_numeric_ig_id(pid) else None
+        if prof is None or not prof.last_updated_at:
+            stale_channels.append(c)
+            continue
+        last_upd = prof.last_updated_at
+        if last_upd.tzinfo is None:
+            last_upd = last_upd.replace(tzinfo=timezone.utc)
+        if last_upd < stale_cutoff:
+            stale_channels.append(c)
+
+    targets = _collect_ig_lookup_targets(stale_channels)
+    if not targets:
+        _AUTO_REFRESH_LAST_AT[scope_key] = now
+        return
+
+    _AUTO_REFRESH_LAST_AT[scope_key] = now
+    _AUTO_REFRESH_IN_FLIGHT.add(scope_key)
+    task = asyncio.create_task(_run_background_ig_refresh(scope_key, targets, effective_token))
+    _AUTO_REFRESH_TASKS.add(task)
+    task.add_done_callback(_AUTO_REFRESH_TASKS.discard)
+
+
 @router.get("")
 async def list_micro_units(db: AsyncSession = Depends(get_db), current_user: Optional[User] = Depends(get_optional_user)):
     query = select(MicroUnit).order_by(MicroUnit.unit_number.asc())
@@ -249,6 +325,7 @@ async def list_micro_units(db: AsyncSession = Depends(get_db), current_user: Opt
 
     if all_channels:
         await _sync_unit_channels_from_live_sources(db, all_channels, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map)
+        _schedule_stale_ig_refresh_if_needed("all", all_channels, prof_by_id)
 
     poc_ids = {u.poc_user_id for u in units if u.poc_user_id}
     users_by_id: dict[int, User] = {}
@@ -336,30 +413,36 @@ async def refresh_micro_unit_handles(
             stmt = stmt.where(MicroUnitChannel.micro_unit_id.in_(allowed_ids))
 
     channels = list((await db.execute(stmt)).scalars().all())
+    before_state = {
+        c.id: (
+            str(c.instagram_id or "").strip(),
+            (c.username or "").strip().lower(),
+            (getattr(c, "channel_handle", None) or "").strip().lower(),
+            (getattr(c, "channel_title", None) or "").strip(),
+        )
+        for c in channels
+    }
     prof_by_id, prof_by_lower, hist_by_lower, _ = await _load_ig_lookup(db)
     yt_live_map = await _build_yt_live_map()
 
-    updated_ig_db, updated_yt = await _sync_unit_channels_from_live_sources(
+    await _sync_unit_channels_from_live_sources(
         db, channels, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map
     )
 
-    # Refresh Instagram handles live via Apify if token is available
+    # Refresh Instagram handles live via Apify (querying by permanent numeric ID when available)
     effective_token = (req.apify_token or "").strip() or (get_settings().apify_token or "").strip()
     ig_channels = [c for c in channels if (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper() == "INSTAGRAM"]
-    if req.resolve_all_ig:
-        ig_handles_to_check = [c.username.strip().lstrip("@") for c in ig_channels if c.username]
-    else:
-        ig_handles_to_check = [
-            c.username.strip().lstrip("@")
-            for c in ig_channels
-            if c.username and not profile_repo.is_numeric_ig_id(c.instagram_id)
-        ]
+    ig_targets = _collect_ig_lookup_targets(ig_channels, only_missing_numeric=not req.resolve_all_ig)
 
     apify_resolved = 0
-    if effective_token and ig_handles_to_check:
+    if effective_token and ig_targets:
         try:
-            # Query Apify for channels needing live verification (resolve missing IDs or check renames)
-            val_res = await validate_and_resolve_handles(db, ig_handles_to_check, apify_token=effective_token)
+            val_res = await validate_and_resolve_handles(
+                db,
+                ig_targets,
+                apify_token=effective_token,
+                force_live=True,
+            )
             for item in val_res.get("results", []):
                 if item.get("status") == "FOUND" and profile_repo.is_numeric_ig_id(item.get("instagram_id")):
                     apify_resolved += 1
@@ -370,20 +453,35 @@ async def refresh_micro_unit_handles(
                             db,
                             profile_id=str(item["instagram_id"]).strip(),
                             new_username=live_u,
-                            old_username=sub_u,
+                            old_username=("" if profile_repo.is_numeric_ig_id(sub_u) else sub_u),
                         )
             await db.commit()
         except Exception as exc:
+            logger.warning("Refresh handles Apify lookup warning: %s", exc)
             await db.rollback()
-            # Keep DB/YT sync updates even if Apify fails
-            pass
 
     # Reload after Apify pass so any newly upserted profiles also backfill legacy rows
     channels_after = list((await db.execute(stmt)).scalars().all())
     prof_by_id, prof_by_lower, hist_by_lower, _ = await _load_ig_lookup(db)
-    updated_ig_post, updated_yt_post = await _sync_unit_channels_from_live_sources(
+    await _sync_unit_channels_from_live_sources(
         db, channels_after, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map
     )
+
+    updated_ig_total = 0
+    updated_yt_total = 0
+    for c in channels_after:
+        plat = (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper()
+        cur_state = (
+            str(c.instagram_id or "").strip(),
+            (c.username or "").strip().lower(),
+            (getattr(c, "channel_handle", None) or "").strip().lower(),
+            (getattr(c, "channel_title", None) or "").strip(),
+        )
+        if before_state.get(c.id) != cur_state:
+            if plat == "INSTAGRAM":
+                updated_ig_total += 1
+            else:
+                updated_yt_total += 1
 
     unresolved_ig = [
         c.username
@@ -394,8 +492,8 @@ async def refresh_micro_unit_handles(
 
     return {
         "status": "ok",
-        "updated_ig": updated_ig_db + updated_ig_post,
-        "updated_yt": updated_yt + updated_yt_post,
+        "updated_ig": updated_ig_total,
+        "updated_yt": updated_yt_total,
         "apify_resolved": apify_resolved,
         "unresolved_ig": unresolved_ig,
     }
@@ -726,6 +824,7 @@ async def get_dashboard(id: int, year: int = Query(...), db: AsyncSession = Depe
     yt_live_map = await _build_yt_live_map()
     if channels:
         await _sync_unit_channels_from_live_sources(db, channels, prof_by_id, prof_by_lower, hist_by_lower, yt_live_map)
+        _schedule_stale_ig_refresh_if_needed(f"unit:{id}", channels, prof_by_id)
     
     # Identify available months from Instagram calculations
     available_months_set = set()

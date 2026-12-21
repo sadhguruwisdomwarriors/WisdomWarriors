@@ -102,12 +102,12 @@ async def validate_and_resolve_handles(
     db: AsyncSession,
     handles: list[str],
     apify_token: str | None = None,
+    force_live: bool = False,
 ) -> HandleValidationResponse:
     results_by_handle: dict[str, HandleValidationResultItem] = {}
     normalized_to_submitted: dict[str, str] = {}
-    unresolved_handles: list[str] = []
 
-    # Step 1: Normalize handles and remove duplicate inputs
+    # Step 1: Normalize handles / numeric IDs and remove duplicate inputs
     for raw in handles:
         norm = normalize_input_handle(raw)
         if not norm:
@@ -117,54 +117,65 @@ async def validate_and_resolve_handles(
             normalized_to_submitted[lower_key] = norm
 
     distinct_handles = list(normalized_to_submitted.values())
-    distinct_lower = [h.lower() for h in distinct_handles]
+    numeric_inputs = [h for h in distinct_handles if profile_repo.is_numeric_ig_id(h)]
+    non_numeric_lower = [h.lower() for h in distinct_handles if not profile_repo.is_numeric_ig_id(h)]
 
-    # Step 2: Bulk database + history lookup first (avoids per-handle query round-trips)
+    # Step 2: Bulk database + history lookup first
     profile_by_lower: dict[str, Profile] = {}
+    profile_by_id: dict[str, Profile] = {}
     history_rows_by_lower: dict[str, str] = {}
     existing_history_pairs: set[tuple[str, str]] = set()
 
-    if distinct_lower:
-        direct_res = await db.execute(
-            select(Profile).where(func.lower(Profile.username).in_(distinct_lower))
-        )
-        for prof in direct_res.scalars().all():
-            if prof.username:
-                profile_by_lower[prof.username.lower()] = prof
+    if non_numeric_lower or numeric_inputs:
+        if non_numeric_lower:
+            direct_res = await db.execute(
+                select(Profile).where(func.lower(Profile.username).in_(non_numeric_lower))
+            )
+            for prof in direct_res.scalars().all():
+                if prof.username:
+                    profile_by_lower[prof.username.lower()] = prof
+                if prof.id:
+                    profile_by_id[str(prof.id)] = prof
 
-        hist_res = await db.execute(
-            select(ProfileHandleHistory).where(func.lower(ProfileHandleHistory.handle).in_(distinct_lower))
-        )
-        missing_profile_ids: set[str] = set()
-        for h_row in hist_res.scalars().all():
-            if h_row.handle and h_row.profile_id:
-                h_lower = h_row.handle.lower()
-                history_rows_by_lower[h_lower] = str(h_row.profile_id)
-                existing_history_pairs.add((str(h_row.profile_id), h_lower))
-                if h_lower not in profile_by_lower:
-                    missing_profile_ids.add(str(h_row.profile_id))
+            hist_res = await db.execute(
+                select(ProfileHandleHistory).where(func.lower(ProfileHandleHistory.handle).in_(non_numeric_lower))
+            )
+            missing_profile_ids: set[str] = set()
+            for h_row in hist_res.scalars().all():
+                if h_row.handle and h_row.profile_id:
+                    h_lower = h_row.handle.lower()
+                    history_rows_by_lower[h_lower] = str(h_row.profile_id)
+                    existing_history_pairs.add((str(h_row.profile_id), h_lower))
+                    if str(h_row.profile_id) not in profile_by_id:
+                        missing_profile_ids.add(str(h_row.profile_id))
+        else:
+            missing_profile_ids = set()
 
-        profile_by_id: dict[str, Profile] = {str(p.id): p for p in profile_by_lower.values() if p.id}
-        if missing_profile_ids:
+        all_lookup_ids = set(numeric_inputs) | missing_profile_ids
+        all_lookup_ids = {pid for pid in all_lookup_ids if pid not in profile_by_id}
+        if all_lookup_ids:
             hist_profs_res = await db.execute(
-                select(Profile).where(Profile.id.in_(missing_profile_ids))
+                select(Profile).where(Profile.id.in_(all_lookup_ids))
             )
             for prof in hist_profs_res.scalars().all():
                 if prof.id:
                     profile_by_id[str(prof.id)] = prof
-    else:
-        profile_by_id = {}
+                    if prof.username:
+                        profile_by_lower[prof.username.lower()] = prof
 
+    unresolved_items: list[dict[str, Any]] = []
     for norm_handle in distinct_handles:
         lower_key = norm_handle.lower()
-        existing_profile = profile_by_lower.get(lower_key)
-        if existing_profile is None:
+        is_num_input = profile_repo.is_numeric_ig_id(norm_handle)
+
+        existing_profile = profile_by_id.get(norm_handle) if is_num_input else profile_by_lower.get(lower_key)
+        if existing_profile is None and not is_num_input:
             mapped_pid = history_rows_by_lower.get(lower_key)
             if mapped_pid:
                 existing_profile = profile_by_id.get(mapped_pid)
 
-        if existing_profile is not None and existing_profile.id:
-            # Case A: Found in DB with valid Instagram ID
+        if not force_live and existing_profile is not None and existing_profile.id:
+            # Case A: Found in DB with valid Instagram ID (fast cached path)
             prof_id = str(existing_profile.id)
             display_handle = existing_profile.username or norm_handle
             results_by_handle[lower_key] = {
@@ -177,51 +188,142 @@ async def validate_and_resolve_handles(
                 "instagram_url": f"https://instagram.com/{display_handle}",
                 "error_message": None,
             }
-            if (prof_id, lower_key) not in existing_history_pairs:
+            if not is_num_input and (prof_id, lower_key) not in existing_history_pairs:
                 await profile_repo.record_handle_history(db, prof_id, norm_handle)
                 existing_history_pairs.add((prof_id, lower_key))
 
-            if display_handle.lower() != lower_key:
+            if not is_num_input and display_handle.lower() != lower_key:
                 await _sync_scrape_profile_handle(db, norm_handle, display_handle, prof_id)
         else:
-            # Case B / C: Missing in DB or missing Instagram ID -> Queue for Apify lookup
-            unresolved_handles.append(norm_handle)
-
-    # Step 3: For unresolved handles, attempt Apify profile lookup
-    if unresolved_handles:
-        logger.info("Resolving %d handles via Apify lookup", len(unresolved_handles))
-        try:
-            apify_result = await asyncio.wait_for(
-                asyncio.get_event_loop().run_in_executor(
-                    None,
-                    partial(run_profiles_actor, unresolved_handles, apify_token),
-                ),
-                timeout=max(60, int(get_settings().apify_actor_timeout_seconds)),
+            # Queue for live Apify profile lookup.
+            # When we already know the permanent numeric ID, query Apify by that numeric ID
+            # so renamed Instagram handles still resolve accurately.
+            expected_id = (
+                norm_handle
+                if is_num_input
+                else (
+                    str(existing_profile.id).strip()
+                    if existing_profile is not None and profile_repo.is_numeric_ig_id(existing_profile.id)
+                    else ""
+                )
             )
+            apify_query = expected_id or norm_handle
+            old_handle_hint = (
+                (existing_profile.username or "").strip().lstrip("@")
+                if existing_profile is not None and existing_profile.username
+                else ("" if is_num_input else norm_handle)
+            )
+            unresolved_items.append({
+                "norm_handle": norm_handle,
+                "lower_key": lower_key,
+                "is_num_input": is_num_input,
+                "expected_id": expected_id,
+                "apify_query": apify_query,
+                "old_handle_hint": old_handle_hint,
+                "existing_profile": existing_profile,
+            })
 
-            raw_items = apify_result[0] if isinstance(apify_result, tuple) else apify_result
+    # Step 3: For unresolved or force_live items, query Apify profile scraper
+    if unresolved_items:
+        logger.info("Resolving %d handles via live Apify lookup (force_live=%s)", len(unresolved_items), force_live)
+        try:
+            queries: list[str] = []
+            seen_q: set[str] = set()
+            for it in unresolved_items:
+                q = it["apify_query"]
+                if q and q.lower() not in seen_q:
+                    seen_q.add(q.lower())
+                    queries.append(q)
+
+            fetched_by_id: dict[str, dict[str, Any]] = {}
             fetched_by_username: dict[str, dict[str, Any]] = {}
+            fetched_by_input: dict[str, dict[str, Any]] = {}
 
-            for raw in raw_items:
-                norm_prof = normalize_profile(raw)
-                username = normalize_input_handle(norm_prof.get("username", ""))
-                if username:
-                    fetched_by_username[username.lower()] = norm_prof
+            def _index_raw_items(items_list: list[Any]) -> None:
+                for raw in items_list:
+                    if not isinstance(raw, dict) or raw.get("error"):
+                        continue
+                    norm_prof = normalize_profile(raw)
+                    pid = str(norm_prof.get("id") or "").strip()
+                    uname = normalize_input_handle(norm_prof.get("username", ""))
+                    if pid:
+                        fetched_by_id[pid] = norm_prof
+                    if uname:
+                        fetched_by_username[uname.lower()] = norm_prof
+                    raw_in = raw.get("inputUrl") or raw.get("url")
+                    if raw_in:
+                        in_tok = normalize_input_handle(str(raw_in))
+                        if in_tok:
+                            fetched_by_input[in_tok.lower()] = norm_prof
 
-            for norm_handle in unresolved_handles:
-                lower_key = norm_handle.lower()
-                norm_prof = fetched_by_username.get(lower_key)
+            timeout_secs = max(60, int(get_settings().apify_actor_timeout_seconds))
+            batch_size = 30
+            for i in range(0, len(queries), batch_size):
+                batch_q = queries[i:i + batch_size]
+                apify_result = await asyncio.wait_for(
+                    asyncio.get_event_loop().run_in_executor(
+                        None,
+                        partial(run_profiles_actor, batch_q, apify_token),
+                    ),
+                    timeout=timeout_secs,
+                )
+                raw_items = apify_result[0] if isinstance(apify_result, tuple) else apify_result
+                _index_raw_items(raw_items or [])
+
+            # Fallback: if a numeric-ID query returned nothing for any item, try its last known handle
+            fallback_handles: list[str] = []
+            seen_fb: set[str] = set()
+            for it in unresolved_items:
+                exp_id = it["expected_id"]
+                matched = (
+                    (fetched_by_id.get(exp_id) if exp_id else None)
+                    or fetched_by_username.get(it["lower_key"])
+                    or fetched_by_input.get(it["apify_query"].lower())
+                )
+                if matched is None and profile_repo.is_numeric_ig_id(it["apify_query"]) and it["old_handle_hint"]:
+                    fb = it["old_handle_hint"]
+                    if fb.lower() not in seen_fb and fb.lower() not in seen_q:
+                        seen_fb.add(fb.lower())
+                        fallback_handles.append(fb)
+
+            if fallback_handles:
+                for i in range(0, len(fallback_handles), batch_size):
+                    batch_fb = fallback_handles[i:i + batch_size]
+                    fb_res = await asyncio.wait_for(
+                        asyncio.get_event_loop().run_in_executor(
+                            None,
+                            partial(run_profiles_actor, batch_fb, apify_token),
+                        ),
+                        timeout=timeout_secs,
+                    )
+                    fb_items = fb_res[0] if isinstance(fb_res, tuple) else fb_res
+                    _index_raw_items(fb_items or [])
+
+            for it in unresolved_items:
+                norm_handle = it["norm_handle"]
+                lower_key = it["lower_key"]
+                exp_id = it["expected_id"]
+                old_hint = it["old_handle_hint"]
+                norm_prof = (
+                    (fetched_by_id.get(exp_id) if exp_id else None)
+                    or fetched_by_username.get(lower_key)
+                    or (fetched_by_username.get(old_hint.lower()) if old_hint else None)
+                    or fetched_by_input.get(it["apify_query"].lower())
+                )
 
                 if norm_prof and norm_prof.get("id") and norm_prof.get("username"):
-                    # Successfully resolved via Apify!
                     profile = await profile_repo.upsert_profile(db, norm_prof)
-                    await profile_repo.record_handle_history(db, profile.id, norm_handle)
-                    await profile_repo.record_handle_history(db, profile.id, profile.username)
+                    display_handle = (profile.username or norm_handle).strip().lstrip("@")
+                    sync_old = old_hint or display_handle
+                    if not it["is_num_input"]:
+                        await profile_repo.record_handle_history(db, profile.id, norm_handle)
+                    if sync_old and not profile_repo.is_numeric_ig_id(sync_old):
+                        await profile_repo.record_handle_history(db, profile.id, sync_old)
+                    await profile_repo.record_handle_history(db, profile.id, display_handle)
 
                     if profile.username:
-                        await _sync_scrape_profile_handle(db, norm_handle, profile.username, str(profile.id))
+                        await _sync_scrape_profile_handle(db, sync_old, display_handle, str(profile.id))
 
-                    display_handle = profile.username or norm_handle
                     results_by_handle[lower_key] = {
                         "submitted_handle": norm_handle,
                         "normalized_handle": norm_handle,
@@ -233,22 +335,22 @@ async def validate_and_resolve_handles(
                         "error_message": None,
                     }
                 else:
-                    # Account non-existent or ID not found
                     results_by_handle[lower_key] = {
                         "submitted_handle": norm_handle,
                         "normalized_handle": norm_handle,
                         "status": "NOT_FOUND",
-                        "instagram_id": None,
+                        "instagram_id": exp_id or None,
                         "current_handle": None,
                         "source": None,
-                        "instagram_url": f"https://instagram.com/{norm_handle}",
+                        "instagram_url": f"https://instagram.com/{old_hint or norm_handle}",
                         "error_message": "Instagram ID could not be resolved.",
                     }
 
         except Exception as exc:
             logger.warning("Apify profile lookup failed: %s", exc, exc_info=True)
-            for norm_handle in unresolved_handles:
-                lower_key = norm_handle.lower()
+            for it in unresolved_items:
+                norm_handle = it["norm_handle"]
+                lower_key = it["lower_key"]
                 if lower_key not in results_by_handle:
                     results_by_handle[lower_key] = {
                         "submitted_handle": norm_handle,

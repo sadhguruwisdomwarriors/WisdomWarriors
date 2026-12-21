@@ -37,6 +37,7 @@ class ScrapeRunRead(BaseModel):
 class ValidateHandlesRequest(BaseModel):
     handles: list[str]
     apify_token: Optional[str] = None
+    force_live: bool = False
 
 
 class HandleValidationItemRead(BaseModel):

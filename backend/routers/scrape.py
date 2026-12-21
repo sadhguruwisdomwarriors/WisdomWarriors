@@ -273,7 +273,12 @@ async def validate_handles(
     db: AsyncSession = Depends(get_db),
 ) -> ValidateHandlesResponseRead:
     try:
-        result = await validate_and_resolve_handles(db, body.handles, body.apify_token)
+        result = await validate_and_resolve_handles(
+            db,
+            body.handles,
+            body.apify_token,
+            force_live=body.force_live,
+        )
         return ValidateHandlesResponseRead.model_validate(result)
     except Exception as e:
         logger.error("Failed to validate handles: %s", e, exc_info=True)
