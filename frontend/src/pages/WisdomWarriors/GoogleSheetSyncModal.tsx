@@ -86,14 +86,16 @@ export function GoogleSheetSyncModal({ isOpen, onClose }: Props) {
         return { id: gid, label: gid === "Inactive" ? "Inactive" : `Grade ${gid}`, count }
       })
     } else {
-      // IHI Master tabs
-      const uniqueGrades = Array.from(new Set(syncData.items.map(it => it.grade))).filter(Boolean)
-      const tabs = [{ id: "all", label: "All (IHI Master)", count: syncData.items.length }]
-      uniqueGrades.forEach(g => {
-        const count = syncData.items.filter(it => it.grade === g).length
-        tabs.push({ id: g, label: g.startsWith("Grade") ? g : `Grade ${g}`, count })
+      // IHI Master tabs (all grade tabs + Inactive)
+      const fixedOrder = ["all", "A", "B", "C", "D", "E", "Inactive"]
+      const extraGrades = Array.from(new Set(syncData.items.map(it => it.grade)))
+        .filter(g => g && !fixedOrder.includes(g))
+      return [...fixedOrder, ...extraGrades].map(gid => {
+        if (gid === "all") return { id: "all", label: "All (IHI Master)", count: syncData.items.length }
+        const count = syncData.items.filter(it => it.grade === gid).length
+        const label = gid === "Inactive" ? "Inactive" : (gid.startsWith("Grade") ? gid : `Grade ${gid}`)
+        return { id: gid, label, count }
       })
-      return tabs
     }
   }, [syncData, selectedSource])
 
@@ -228,7 +230,7 @@ export function GoogleSheetSyncModal({ isOpen, onClose }: Props) {
                 <p className="text-xs text-gray-400">
                   {selectedSource === "dedicated" 
                     ? "Dedicated Master Database (Grades A–E & Inactive) • Missing links filtered out"
-                    : "IHI Master Database (In-house Influencers) • Missing links filtered out"}
+                    : "IHI Master Database (Grades A–E & Inactive) • Missing links filtered out"}
                 </p>
               </div>
             </div>

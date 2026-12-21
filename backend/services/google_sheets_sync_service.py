@@ -13,6 +13,7 @@ from backend.config import get_settings
 from backend.models.scrape_profile import ScrapeProfile
 from backend.models.profile import Profile
 from backend.models.profile_handle_history import ProfileHandleHistory
+from backend.repositories import profile_repo
 from backend.repositories.scrape_profile_repo import add_scrape_profiles_bulk, update_scrape_profile_fields
 from backend.services.apify.normalizer import normalize_profile
 from backend.services.apify.profiles_runner import run_profiles_actor
@@ -31,7 +32,12 @@ DEDICATED_TABS = [
 
 IHI_SPREADSHEET_ID = "1J027IUUkk6wWvbactK6qgRwYUWoEafIxIScQwiDq1BU"
 IHI_TABS = [
-    {"name": "IHI Master", "gid": "1922340728", "grade": "IHI"},
+    {"name": "Grade A", "gid": "397885559", "grade": "A"},
+    {"name": "Grade B", "gid": "1717587509", "grade": "B"},
+    {"name": "Grade C", "gid": "1113373526", "grade": "C"},
+    {"name": "Grade D", "gid": "1151599086", "grade": "D"},
+    {"name": "Grade E", "gid": "1769283056", "grade": "E"},
+    {"name": "Inactive", "gid": "1922340728", "grade": "Inactive"},
 ]
 
 INVALID_TERMS = {
@@ -96,15 +102,15 @@ def extract_instagram_handles(text_content: str) -> List[str]:
 
     handles = []
 
-    # 1. Instagram URLs
-    for m in re.finditer(r'(?:https?:\/\/)?(?:www\.)?instagram\.com\/([a-zA-Z0-9._]+)', cleaned_text, re.IGNORECASE):
+    # 1. Instagram URLs (supports www. and m. mobile links anywhere in text)
+    for m in re.finditer(r'(?:https?:\/\/)?(?:www\.|m\.)?instagram\.com\/([a-zA-Z0-9._]+)', cleaned_text, re.IGNORECASE):
         h = m.group(1).strip().rstrip('/')
         if is_valid_ig_handle(h):
             handles.append(h.lstrip('@').lower())
 
-    # 2. Explicit @handle if cell mentions Instagram
-    if not handles and ("instagram" in text_content.lower() or "insta" in text_content.lower() or text_content.startswith("@")):
-        for m in re.finditer(r'@([a-zA-Z0-9._]+)', cleaned_text):
+    # 2. Explicit @handle if cell mentions Instagram (negative lookbehind avoids email domains like user@gmail.com)
+    if not handles and ("instagram" in text_content.lower() or "insta" in text_content.lower() or text_content.strip().startswith("@")):
+        for m in re.finditer(r'(?<![a-zA-Z0-9._%+-])@([a-zA-Z0-9._]+)', cleaned_text):
             h = m.group(1).strip()
             if is_valid_ig_handle(h):
                 handles.append(h.lstrip('@').lower())
@@ -246,10 +252,17 @@ async def analyze_google_sheets(
     scrape_profiles_res = await db.execute(select(ScrapeProfile))
     all_scrape_profiles = scrape_profiles_res.scalars().all()
     sp_by_username = {p.username.lower(): p for p in all_scrape_profiles if p.username}
+    sp_by_ig_id: Dict[str, ScrapeProfile] = {}
+    for sp_row in all_scrape_profiles:
+        for cid in (sp_row.instagram_id, sp_row.instagram_user_id):
+            cid_s = str(cid or "").strip()
+            if cid_s:
+                sp_by_ig_id[cid_s] = sp_row
 
     profiles_res = await db.execute(select(Profile))
     all_profiles = profiles_res.scalars().all()
     profile_by_id = {str(p.id): p for p in all_profiles if p.id}
+    profile_by_lower = {p.username.lower(): p for p in all_profiles if p.username}
 
     history_res = await db.execute(select(ProfileHandleHistory))
     all_history = history_res.scalars().all()
@@ -310,15 +323,26 @@ async def analyze_google_sheets(
             elif cell_clean in ["grade", "status"]:
                 col_grade = idx_c
 
-        for row in reader[header_idx+1:]:
+        for r_idx, row in enumerate(reader):
             if not row or len(row) == 0:
                 continue
 
-            member_id = row[col_id].strip() if len(row) > col_id else f"ROW_{summary['total_rows_scanned']+1}"
+            # Skip the detected header row unless it actually contains an Instagram URL
+            if r_idx == header_idx and not any("instagram.com" in (c or "").lower() for c in row):
+                continue
+
+            member_id = row[col_id].strip() if (col_id >= 0 and len(row) > col_id and row[col_id].strip()) else f"ROW_{r_idx + 1}"
             creator_name = row[col_name].strip() if (col_name >= 0 and len(row) > col_name) else ""
+            if not creator_name:
+                for c_val in row:
+                    cv = (c_val or "").strip()
+                    if cv and cv != member_id and "http" not in cv.lower() and "@" not in cv:
+                        creator_name = cv
+                        break
+
             ig_link_cell = row[col_ig_link].strip() if (col_ig_link >= 0 and len(row) > col_ig_link) else ""
             ig_name_cell = row[col_ig_name].strip() if (col_ig_name >= 0 and len(row) > col_ig_name) else ""
-            
+
             row_grade = tab["grade"]
             if col_grade >= 0 and len(row) > col_grade and row[col_grade].strip():
                 clean_grade = row[col_grade].strip()
@@ -327,33 +351,44 @@ async def analyze_google_sheets(
                 elif clean_grade:
                     row_grade = clean_grade
 
-            # Check if any Instagram link/handle was provided
-            if is_empty_or_placeholder(ig_link_cell) and is_empty_or_placeholder(ig_name_cell):
-                continue
+            # Position-independent scan: inspect EVERY cell in the row irrespective of column position
+            row_handles_with_raw: List[tuple[str, str]] = []
+            seen_in_row = set()
+            invalid_ig_raw = None
 
-            target_text = ig_link_cell if not is_empty_or_placeholder(ig_link_cell) else ig_name_cell
+            for c_idx, raw_cell in enumerate(row):
+                cell_text = (raw_cell or "").strip()
+                if is_empty_or_placeholder(cell_text):
+                    continue
 
-            if is_empty_or_placeholder(target_text):
-                continue
+                is_designated_ig_col = c_idx in (col_ig_link, col_ig_name)
+                has_ig_url = "instagram.com" in cell_text.lower()
+                has_ig_hint = ("instagram" in cell_text.lower() or "insta" in cell_text.lower() or cell_text.startswith("@"))
 
-            extracted_handles = extract_instagram_handles(target_text)
+                if has_ig_url or is_designated_ig_col or has_ig_hint:
+                    found = extract_instagram_handles(cell_text)
+                    if not found and is_designated_ig_col and c_idx == col_ig_name:
+                        clean_account = cell_text.split("(")[0].split("-")[0].strip().split()[0].lstrip('/@')
+                        if is_valid_ig_handle(clean_account):
+                            found.append(clean_account.lower())
 
-            # Check fallback in ig_name_cell
-            if not extracted_handles and ig_name_cell and target_text != ig_name_cell:
-                # Handle special case where account name is "handle (Name)" or "handle - Name"
-                clean_account = ig_name_cell.split("(")[0].split("-")[0].strip().split()[0].lstrip('/@') if ig_name_cell else ""
-                if is_valid_ig_handle(clean_account):
-                    extracted_handles.append(clean_account.lower())
+                    if found:
+                        for h in found:
+                            if h not in seen_in_row:
+                                seen_in_row.add(h)
+                                row_handles_with_raw.append((h, cell_text))
+                    elif has_ig_url or (is_designated_ig_col and ("instagram" in cell_text.lower() or "insta" in cell_text.lower())):
+                        if invalid_ig_raw is None:
+                            invalid_ig_raw = cell_text
 
-            if not extracted_handles:
-                if "instagram" in target_text.lower() or "insta" in target_text.lower():
-                    raw_display = ig_link_cell or ig_name_cell or "Malformed link"
+            if not row_handles_with_raw:
+                if invalid_ig_raw:
                     raw_items.append({
                         "channel_id": member_id,
                         "creator_name": creator_name,
                         "username": "",
                         "instagram_url": "",
-                        "raw_input": raw_display,
+                        "raw_input": invalid_ig_raw,
                         "grade": row_grade,
                         "category": default_category,
                         "tab_name": tab["name"],
@@ -367,25 +402,34 @@ async def analyze_google_sheets(
 
             summary["total_rows_scanned"] += 1
 
-            for handle in extracted_handles:
-                unique_key = f"{member_id}_{handle}"
-                if unique_key in seen_channel_keys:
+            for handle, matched_raw_cell in row_handles_with_raw:
+                if handle in seen_channel_keys:
                     continue
-                seen_channel_keys.add(unique_key)
+                seen_channel_keys.add(handle)
 
                 instagram_url = f"https://www.instagram.com/{handle}/"
 
                 pid = history_to_pid.get(handle)
-                prof = profile_by_id.get(pid) if pid else None
+                prof = profile_by_id.get(pid) if pid else profile_by_lower.get(handle)
+                if not pid and prof and prof.id:
+                    pid = str(prof.id)
 
-                if prof and prof.username and prof.username.lower() != handle:
+                # Only consider a channel tracked if it actually exists in scrape_profiles
+                # (either by username or via its linked Instagram ID / profile username).
+                tracked_sp = sp_by_username.get(handle)
+                if tracked_sp is None and pid:
+                    tracked_sp = sp_by_ig_id.get(pid)
+                if tracked_sp is None and prof and prof.username:
+                    tracked_sp = sp_by_username.get(prof.username.lower())
+
+                if tracked_sp is not None and tracked_sp.username and tracked_sp.username.lower() != handle:
                     raw_items.append({
                         "channel_id": member_id,
                         "creator_name": creator_name,
                         "username": handle,
-                        "old_username": prof.username,
+                        "old_username": tracked_sp.username,
                         "instagram_url": instagram_url,
-                        "raw_input": ig_link_cell or handle,
+                        "raw_input": matched_raw_cell or handle,
                         "grade": row_grade,
                         "category": default_category,
                         "tab_name": tab["name"],
@@ -395,13 +439,13 @@ async def analyze_google_sheets(
                         "can_add": False,
                     })
                     summary["handle_changed"] += 1
-                elif handle in sp_by_username or (pid and pid in profile_by_id):
+                elif tracked_sp is not None:
                     raw_items.append({
                         "channel_id": member_id,
                         "creator_name": creator_name,
                         "username": handle,
                         "instagram_url": instagram_url,
-                        "raw_input": ig_link_cell or handle,
+                        "raw_input": matched_raw_cell or handle,
                         "grade": row_grade,
                         "category": default_category,
                         "tab_name": tab["name"],
@@ -418,7 +462,7 @@ async def analyze_google_sheets(
                         "creator_name": creator_name,
                         "username": handle,
                         "instagram_url": instagram_url,
-                        "raw_input": ig_link_cell or handle,
+                        "raw_input": matched_raw_cell or handle,
                         "grade": row_grade,
                         "category": default_category,
                         "tab_name": tab["name"],
@@ -459,17 +503,22 @@ async def analyze_google_sheets(
                 summary["link_invalid"] += 1
             else:
                 matched_prof = profile_by_id.get(user_id) if user_id else None
+                tracked_sp = sp_by_username.get(resolved_username.lower())
+                if tracked_sp is None and user_id:
+                    tracked_sp = sp_by_ig_id.get(str(user_id).strip())
+                if tracked_sp is None and matched_prof and matched_prof.username:
+                    tracked_sp = sp_by_username.get(matched_prof.username.lower())
 
-                if matched_prof and matched_prof.username and matched_prof.username.lower() != resolved_username.lower():
+                if tracked_sp is not None and tracked_sp.username and tracked_sp.username.lower() != resolved_username.lower():
                     item["case_type"] = "HANDLE_CHANGED"
                     item["status_label"] = "Handle Changed"
                     item["status_color"] = "amber"
-                    item["old_username"] = matched_prof.username
+                    item["old_username"] = tracked_sp.username
                     item["username"] = resolved_username
                     item["instagram_url"] = f"https://www.instagram.com/{resolved_username}/"
                     item["can_add"] = False
                     summary["handle_changed"] += 1
-                elif resolved_username.lower() in sp_by_username:
+                elif tracked_sp is not None:
                     item["case_type"] = "ALREADY_TRACKED"
                     item["status_label"] = "Already Tracked"
                     item["status_color"] = "gray"
@@ -512,19 +561,60 @@ async def apply_google_sheets_sync(
             if item.get("username")
         ]
         created, _ = await add_scrape_profiles_bulk(db, payload)
+        for sp_row in created:
+            ig_pid, _, _ = await profile_repo.resolve_ig_identity(db, sp_row.username)
+            if ig_pid:
+                sp_row.instagram_id = ig_pid
+                sp_row.instagram_user_id = ig_pid
         added_count = len(created)
 
     if handles_to_update:
         for update_item in handles_to_update:
-            profile_id = update_item.get("profile_id")
+            sp_row_id = update_item.get("profile_id")
             new_username = update_item.get("new_username")
-            if profile_id and new_username:
+            if sp_row_id and new_username:
+                sp_obj = await db.get(ScrapeProfile, sp_row_id)
+                old_username = sp_obj.username if sp_obj else None
+                ig_pid = None
+                if sp_obj:
+                    ig_pid, _, _ = await profile_repo.resolve_ig_identity(
+                        db,
+                        old_username or new_username,
+                        sp_obj.instagram_id or sp_obj.instagram_user_id,
+                    )
+                if not ig_pid:
+                    ig_pid, _, _ = await profile_repo.resolve_ig_identity(db, new_username)
+
+                set_fields = {"username"}
+                update_kwargs = {"username": new_username}
+                if ig_pid:
+                    update_kwargs["instagram_id"] = ig_pid
+                    update_kwargs["instagram_user_id"] = ig_pid
+                    set_fields.update({"instagram_id", "instagram_user_id"})
+
                 await update_scrape_profile_fields(
                     db,
-                    profile_id,
-                    username=new_username,
-                    set_fields={"username"}
+                    sp_row_id,
+                    set_fields=set_fields,
+                    **update_kwargs,
                 )
+                if ig_pid:
+                    prof_obj = await db.get(Profile, ig_pid)
+                    if prof_obj:
+                        prof_obj.username = new_username.strip().lstrip("@")
+                    await profile_repo.sync_channel_handles_by_identity(
+                        db,
+                        profile_id=ig_pid,
+                        new_username=new_username,
+                        old_username=old_username,
+                    )
+                else:
+                    await profile_repo.sync_channel_handles_by_identity(
+                        db,
+                        profile_id="",
+                        new_username=new_username,
+                        old_username=old_username,
+                    )
                 updated_count += 1
 
     await db.commit()
