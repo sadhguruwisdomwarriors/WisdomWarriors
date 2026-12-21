@@ -64,6 +64,29 @@ SKIP_PHRASES = {
 }
 
 
+VALID_GRADES = {"A", "B", "C", "D", "E", "INACTIVE"}
+VALID_CATEGORIES = {"dedicated": "Dedicated", "in-house influencer": "In-house influencer"}
+
+
+def normalize_valid_grade(raw_grade: Any, fallback: str = "Inactive") -> str:
+    cleaned = str(raw_grade or "").strip()
+    upper = cleaned.upper()
+    if upper == "INACTIVE":
+        return "Inactive"
+    if upper in {"A", "B", "C", "D", "E"}:
+        return upper
+    if upper.startswith("GRADE "):
+        suffix = upper[6:].strip()
+        if suffix in {"A", "B", "C", "D", "E"}:
+            return suffix
+    return fallback
+
+
+def normalize_valid_category(raw_category: Any, fallback: str = "Dedicated") -> str:
+    cleaned = str(raw_category or "").strip().lower()
+    return VALID_CATEGORIES.get(cleaned, fallback)
+
+
 def is_empty_or_placeholder(text_content: str) -> bool:
     if not text_content:
         return True
@@ -345,11 +368,7 @@ async def analyze_google_sheets(
 
             row_grade = tab["grade"]
             if col_grade >= 0 and len(row) > col_grade and row[col_grade].strip():
-                clean_grade = row[col_grade].strip()
-                if clean_grade.upper() in ["A", "B", "C", "D", "E", "INACTIVE"]:
-                    row_grade = "Inactive" if clean_grade.upper() == "INACTIVE" else clean_grade.upper()
-                elif clean_grade:
-                    row_grade = clean_grade
+                row_grade = normalize_valid_grade(row[col_grade], fallback=tab["grade"])
 
             # Position-independent scan: inspect EVERY cell in the row irrespective of column position
             row_handles_with_raw: List[tuple[str, str]] = []
@@ -554,8 +573,8 @@ async def apply_google_sheets_sync(
         payload = [
             {
                 "username": item["username"],
-                "category": item.get("category", "Dedicated"),
-                "grade": item.get("grade", "Inactive"),
+                "category": normalize_valid_category(item.get("category"), fallback="Dedicated"),
+                "grade": normalize_valid_grade(item.get("grade"), fallback="Inactive"),
             }
             for item in channels_to_add
             if item.get("username")
