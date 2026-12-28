@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, X, UserPlus, Users, ChevronDown, ChevronUp, Search, ExternalLink, RefreshCw } from "lucide-react";
+import { Plus, Trash2, X, UserPlus, Users, ChevronDown, ChevronUp, Search, ExternalLink, RefreshCw, Check } from "lucide-react";
 import { getInstagramUrl, getYoutubeUrl } from "../../utils/urlHelpers";
 import { 
   addCreator,
@@ -106,6 +106,8 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
     mutationFn: (creatorId: number) => deleteCreator(unit.id, creatorId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["microUnits"] });
+      queryClient.invalidateQueries({ queryKey: ["availableProfiles"] });
+      queryClient.invalidateQueries({ queryKey: ["availableYoutubeChannels"] });
     },
     onError: (err: any) => {
       alert(`Error deleting creator: ${err.message}`);
@@ -125,6 +127,8 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
     }) => addChannel(unit.id, body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["microUnits"] });
+      queryClient.invalidateQueries({ queryKey: ["availableProfiles"] });
+      queryClient.invalidateQueries({ queryKey: ["availableYoutubeChannels"] });
       setSelectedProfile("");
       setIgSearchTerm("");
       setSelectedYtChannel("");
@@ -139,6 +143,8 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
     mutationFn: (channelId: number) => removeChannel(unit.id, channelId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["microUnits"] });
+      queryClient.invalidateQueries({ queryKey: ["availableProfiles"] });
+      queryClient.invalidateQueries({ queryKey: ["availableYoutubeChannels"] });
     },
     onError: (err: any) => {
       alert(`Error removing channel: ${err.message}`);
@@ -229,19 +235,47 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
     return a.name.localeCompare(b.name);
   });
 
-  // Filter already assigned handles
-  const existingKeys = new Set(unit.channels.map(c => `${c.platform || 'INSTAGRAM'}_${c.username.toLowerCase()}`));
-  
+  // Filter already assigned handles (both in this unit and cached across other units)
+  const existingKeys = new Set(unit.channels.map(c => `${(c.platform || 'INSTAGRAM').toUpperCase()}_${c.username.toLowerCase()}`));
+  const cachedUnits = queryClient.getQueryData<MicroUnit[]>(["microUnits"]) || [];
+  cachedUnits.forEach(u => {
+    u.channels?.forEach(c => {
+      const plat = (c.platform || "INSTAGRAM").toUpperCase();
+      existingKeys.add(`${plat}_${c.username.toLowerCase()}`);
+      if (c.instagram_id) existingKeys.add(`${plat}_${String(c.instagram_id).toLowerCase()}`);
+    });
+  });
+
   const unassignedProfiles = availableProfiles.filter(
-    p => !existingKeys.has(`INSTAGRAM_${p.username.toLowerCase()}`)
+    p =>
+      !existingKeys.has(`INSTAGRAM_${p.username.toLowerCase()}`) &&
+      !(p.id && existingKeys.has(`INSTAGRAM_${String(p.id).toLowerCase()}`))
   );
 
-  const filteredIgProfiles = unassignedProfiles
-    .filter(p => !igSearchTerm || p.username.toLowerCase().includes(igSearchTerm.toLowerCase()) || (p.creator_name && p.creator_name.toLowerCase().includes(igSearchTerm.toLowerCase())));
+  const igQuery = igSearchTerm.trim().replace(/^@/, "").toLowerCase();
+  const filteredIgProfiles = igQuery
+    ? unassignedProfiles.filter(
+        p =>
+          p.username.toLowerCase().includes(igQuery) ||
+          (p.creator_name && p.creator_name.toLowerCase().includes(igQuery))
+      )
+    : [];
 
-  const filteredYtChannels = availableYtChannels
-    .filter(c => !existingKeys.has(`YOUTUBE_${(c.youtube_channel_id || c.id).toLowerCase()}`))
-    .filter(c => !ytSearchTerm || c.title.toLowerCase().includes(ytSearchTerm.toLowerCase()) || c.custom_url.toLowerCase().includes(ytSearchTerm.toLowerCase()));
+  const unassignedYtChannels = availableYtChannels.filter(
+    c =>
+      !existingKeys.has(`YOUTUBE_${(c.youtube_channel_id || c.id).toLowerCase()}`) &&
+      !existingKeys.has(`YOUTUBE_${String(c.id).toLowerCase()}`)
+  );
+
+  const ytQuery = ytSearchTerm.trim().replace(/^@/, "").toLowerCase();
+  const filteredYtChannels = ytQuery
+    ? unassignedYtChannels.filter(
+        c =>
+          (c.title || "").toLowerCase().includes(ytQuery) ||
+          (c.custom_url || "").toLowerCase().includes(ytQuery) ||
+          (c.youtube_channel_id || "").toLowerCase().includes(ytQuery)
+      )
+    : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto">
@@ -536,54 +570,99 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
                             {platform === "INSTAGRAM" && (
                               <div className="space-y-2">
                                 <div className="flex items-center justify-between text-[11px] text-gray-400">
-                                  <span>Select Instagram Account</span>
+                                  <span>Search Unassigned Instagram Channel</span>
+                                  <span>{unassignedProfiles.length} unassigned</span>
                                 </div>
-                                <div className="space-y-1.5">
+                                <div className="space-y-2">
                                   <div className="relative flex items-center">
                                     <Search size={13} className="absolute left-2.5 text-gray-500 pointer-events-none" />
                                     <input
                                       type="text"
-                                      placeholder="Search Instagram profiles by username or name..."
-                                      className="w-full bg-gray-950 border border-gray-800 rounded-lg pl-8 pr-7 py-1.5 text-white text-xs placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
+                                      placeholder="Type @username or creator name to search..."
+                                      className="w-full bg-gray-950 border border-gray-800 rounded-lg pl-8 pr-7 py-2 text-white text-xs placeholder-gray-500 focus:outline-none focus:border-purple-500 transition-colors"
                                       value={igSearchTerm}
-                                      onChange={(e) => setIgSearchTerm(e.target.value)}
+                                      onChange={(e) => {
+                                        setIgSearchTerm(e.target.value);
+                                        setSelectedProfile("");
+                                      }}
                                     />
                                     {igSearchTerm && (
                                       <button
                                         type="button"
-                                        onClick={() => setIgSearchTerm("")}
+                                        onClick={() => {
+                                          setIgSearchTerm("");
+                                          setSelectedProfile("");
+                                        }}
                                         className="absolute right-2 text-gray-500 hover:text-gray-300 p-0.5"
                                       >
                                         <X size={12} />
                                       </button>
                                     )}
                                   </div>
-                                  <select
-                                    className="w-full bg-gray-950 border border-gray-700 rounded-lg p-2 text-white text-xs focus:outline-none focus:border-purple-500"
-                                    value={selectedProfile}
-                                    onChange={(e) => setSelectedProfile(e.target.value)}
-                                    disabled={loadingProfiles}
-                                  >
-                                    <option value="">-- Choose Instagram profile ({filteredIgProfiles.length} available) --</option>
-                                    {filteredIgProfiles.map((p) => (
-                                      <option key={p.id} value={p.username}>
-                                        @{p.username} {p.creator_name ? `(${p.creator_name})` : ""}
-                                      </option>
-                                    ))}
-                                  </select>
+
+                                  {loadingProfiles ? (
+                                    <div className="text-xs text-gray-500 px-3 py-2 bg-gray-950 border border-gray-800 rounded-lg">
+                                      Loading Instagram profiles...
+                                    </div>
+                                  ) : !igQuery && !selectedProfile ? (
+                                    <div className="text-xs text-gray-500 px-3 py-2.5 bg-gray-950/70 border border-dashed border-gray-800 rounded-lg text-center">
+                                      Start typing above — only matching unassigned channels will appear.
+                                    </div>
+                                  ) : igQuery && filteredIgProfiles.length === 0 ? (
+                                    <div className="text-xs text-gray-500 px-3 py-2.5 bg-gray-950/70 border border-gray-800 rounded-lg text-center">
+                                      No unassigned Instagram channels matching "{igSearchTerm}".
+                                    </div>
+                                  ) : igQuery ? (
+                                    <div className="max-h-52 overflow-y-auto bg-gray-950 border border-gray-700 rounded-lg divide-y divide-gray-800/80">
+                                      {filteredIgProfiles.map((p) => {
+                                        const isPicked = selectedProfile.toLowerCase() === p.username.toLowerCase();
+                                        return (
+                                          <button
+                                            key={p.id || p.username}
+                                            type="button"
+                                            onClick={() => setSelectedProfile(p.username)}
+                                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                              isPicked
+                                                ? "bg-purple-900/50 text-white"
+                                                : "hover:bg-gray-900 text-gray-200"
+                                            }`}
+                                          >
+                                            <div className="min-w-0">
+                                              <div className="font-semibold truncate">@{p.username}</div>
+                                              {p.creator_name && p.creator_name.toLowerCase() !== p.username.toLowerCase() && (
+                                                <div className="text-[11px] text-gray-400 truncate">{p.creator_name}</div>
+                                              )}
+                                            </div>
+                                            {isPicked && <Check size={14} className="text-purple-300 flex-shrink-0" />}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : null}
+
                                   {selectedProfile && (
-                                    <div className="flex items-center justify-between px-2.5 py-1.5 bg-gray-950 border border-purple-800/50 rounded-lg text-xs">
-                                      <span className="text-gray-400">Verify Profile:</span>
-                                      <a
-                                        href={getInstagramUrl(selectedProfile)}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-pink-400 hover:text-pink-300 font-semibold flex items-center gap-1.5 group hover:underline"
-                                        title={`Open Instagram Profile: @${selectedProfile}`}
-                                      >
-                                        <span>@{selectedProfile}</span>
-                                        <ExternalLink size={11} className="text-pink-400" />
-                                      </a>
+                                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-950 border border-purple-700/60 rounded-lg text-xs">
+                                      <span className="text-gray-400 flex-shrink-0">Selected:</span>
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <a
+                                          href={getInstagramUrl(selectedProfile)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-pink-400 hover:text-pink-300 font-semibold flex items-center gap-1 hover:underline truncate"
+                                          title={`Open Instagram Profile: @${selectedProfile}`}
+                                        >
+                                          <span className="truncate">@{selectedProfile}</span>
+                                          <ExternalLink size={11} className="text-pink-400 flex-shrink-0" />
+                                        </a>
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedProfile("")}
+                                          className="text-gray-500 hover:text-white p-0.5"
+                                          title="Clear selection"
+                                        >
+                                          <X size={12} />
+                                        </button>
+                                      </div>
                                     </div>
                                   )}
                                 </div>
@@ -591,7 +670,7 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
                                   type="button"
                                   onClick={() => handleAttachChannel(creator.id, creator.name)}
                                   disabled={addChannelMutation.isPending || !selectedProfile}
-                                  className="w-full py-1.5 bg-purple-700 hover:bg-purple-600 text-white font-medium rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                                  className="w-full py-2 bg-purple-700 hover:bg-purple-600 text-white font-medium rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
                                 >
                                   <Plus size={14} />
                                   {addChannelMutation.isPending ? "Attaching..." : `Attach Instagram to ${creator.name}`}
@@ -603,58 +682,105 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
                             {platform === "YOUTUBE" && (
                               <div className="space-y-2">
                                 <div className="flex items-center justify-between text-[11px] text-gray-400">
-                                  <span>Select YouTube Channel from Database</span>
+                                  <span>Search Unassigned YouTube Channel</span>
+                                  <span>{unassignedYtChannels.length} unassigned</span>
                                 </div>
-                                <div className="space-y-1.5">
+                                <div className="space-y-2">
                                   <div className="relative flex items-center">
                                     <Search size={13} className="absolute left-2.5 text-gray-500 pointer-events-none" />
                                     <input
                                       type="text"
-                                      placeholder="Search YouTube channels by title or handle..."
-                                      className="w-full bg-gray-950 border border-gray-800 rounded-lg pl-8 pr-7 py-1.5 text-white text-xs placeholder-gray-500 focus:outline-none focus:border-red-500 transition-colors"
+                                      placeholder="Type channel title or @handle to search..."
+                                      className="w-full bg-gray-950 border border-gray-800 rounded-lg pl-8 pr-7 py-2 text-white text-xs placeholder-gray-500 focus:outline-none focus:border-red-500 transition-colors"
                                       value={ytSearchTerm}
-                                      onChange={(e) => setYtSearchTerm(e.target.value)}
+                                      onChange={(e) => {
+                                        setYtSearchTerm(e.target.value);
+                                        setSelectedYtChannel("");
+                                      }}
                                     />
                                     {ytSearchTerm && (
                                       <button
                                         type="button"
-                                        onClick={() => setYtSearchTerm("")}
+                                        onClick={() => {
+                                          setYtSearchTerm("");
+                                          setSelectedYtChannel("");
+                                        }}
                                         className="absolute right-2 text-gray-500 hover:text-gray-300 p-0.5"
                                       >
                                         <X size={12} />
                                       </button>
                                     )}
                                   </div>
-                                  <select
-                                    className="w-full bg-gray-950 border border-gray-700 rounded-lg p-2 text-white text-xs focus:outline-none focus:border-red-500"
-                                    value={selectedYtChannel}
-                                    onChange={(e) => setSelectedYtChannel(e.target.value)}
-                                    disabled={loadingYtChannels}
-                                  >
-                                    <option value="">-- Choose YouTube channel ({filteredYtChannels.length} available) --</option>
-                                    {filteredYtChannels.map((c) => (
-                                      <option key={c.id} value={c.youtube_channel_id || c.id}>
-                                        ▶️ {c.title} {c.custom_url ? `(${c.custom_url})` : ""} {c.current_subscribers ? `• ${c.current_subscribers.toLocaleString()} subs` : ""}
-                                      </option>
-                                    ))}
-                                  </select>
+
+                                  {loadingYtChannels ? (
+                                    <div className="text-xs text-gray-500 px-3 py-2 bg-gray-950 border border-gray-800 rounded-lg">
+                                      Loading YouTube channels...
+                                    </div>
+                                  ) : !ytQuery && !selectedYtChannel ? (
+                                    <div className="text-xs text-gray-500 px-3 py-2.5 bg-gray-950/70 border border-dashed border-gray-800 rounded-lg text-center">
+                                      Start typing above — only matching unassigned channels will appear.
+                                    </div>
+                                  ) : ytQuery && filteredYtChannels.length === 0 ? (
+                                    <div className="text-xs text-gray-500 px-3 py-2.5 bg-gray-950/70 border border-gray-800 rounded-lg text-center">
+                                      No unassigned YouTube channels matching "{ytSearchTerm}".
+                                    </div>
+                                  ) : ytQuery ? (
+                                    <div className="max-h-52 overflow-y-auto bg-gray-950 border border-gray-700 rounded-lg divide-y divide-gray-800/80">
+                                      {filteredYtChannels.map((c) => {
+                                        const chVal = c.youtube_channel_id || c.id;
+                                        const isPicked = selectedYtChannel === chVal;
+                                        return (
+                                          <button
+                                            key={c.id}
+                                            type="button"
+                                            onClick={() => setSelectedYtChannel(chVal)}
+                                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                              isPicked
+                                                ? "bg-red-950/60 text-white"
+                                                : "hover:bg-gray-900 text-gray-200"
+                                            }`}
+                                          >
+                                            <div className="min-w-0">
+                                              <div className="font-semibold truncate">{c.title}</div>
+                                              <div className="text-[11px] text-gray-400 truncate">
+                                                {c.custom_url || chVal}
+                                                {c.current_subscribers ? ` • ${c.current_subscribers.toLocaleString()} subs` : ""}
+                                              </div>
+                                            </div>
+                                            {isPicked && <Check size={14} className="text-red-300 flex-shrink-0" />}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : null}
+
                                   {selectedYtChannel && (() => {
                                     const selectedObj = availableYtChannels.find(c => (c.youtube_channel_id && c.youtube_channel_id === selectedYtChannel) || (c.id && c.id === selectedYtChannel));
                                     const ytUrl = selectedObj ? getYoutubeUrl(selectedObj.youtube_channel_id || selectedObj.id, selectedObj.custom_url) : getYoutubeUrl(selectedYtChannel);
                                     const displayTitle = selectedObj?.title || selectedYtChannel;
                                     return (
-                                      <div className="flex items-center justify-between px-2.5 py-1.5 bg-gray-950 border border-red-800/50 rounded-lg text-xs">
-                                        <span className="text-gray-400">Verify Channel:</span>
-                                        <a
-                                          href={ytUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-red-400 hover:text-red-300 font-semibold flex items-center gap-1.5 group hover:underline truncate max-w-[280px]"
-                                          title={`Open YouTube Channel: ${displayTitle}`}
-                                        >
-                                          <span className="truncate">{displayTitle}</span>
-                                          <ExternalLink size={11} className="text-red-400 flex-shrink-0" />
-                                        </a>
+                                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-950 border border-red-800/60 rounded-lg text-xs">
+                                        <span className="text-gray-400 flex-shrink-0">Selected:</span>
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <a
+                                            href={ytUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-red-400 hover:text-red-300 font-semibold flex items-center gap-1 hover:underline truncate max-w-[240px]"
+                                            title={`Open YouTube Channel: ${displayTitle}`}
+                                          >
+                                            <span className="truncate">{displayTitle}{selectedObj?.custom_url ? ` (${selectedObj.custom_url})` : ""}</span>
+                                            <ExternalLink size={11} className="text-red-400 flex-shrink-0" />
+                                          </a>
+                                          <button
+                                            type="button"
+                                            onClick={() => setSelectedYtChannel("")}
+                                            className="text-gray-500 hover:text-white p-0.5"
+                                            title="Clear selection"
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </div>
                                       </div>
                                     );
                                   })()}
@@ -663,7 +789,7 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
                                   type="button"
                                   onClick={() => handleAttachChannel(creator.id, creator.name)}
                                   disabled={addChannelMutation.isPending || !selectedYtChannel}
-                                  className="w-full py-1.5 bg-red-700 hover:bg-red-600 text-white font-medium rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                                  className="w-full py-2 bg-red-700 hover:bg-red-600 text-white font-medium rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
                                 >
                                   <Plus size={14} />
                                   {addChannelMutation.isPending ? "Attaching..." : `Attach YouTube to ${creator.name}`}

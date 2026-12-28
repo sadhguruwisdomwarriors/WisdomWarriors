@@ -557,8 +557,30 @@ async def delete_creator(id: int, creator_id: int, db: AsyncSession = Depends(ge
     return {"status": "deleted"}
 
 @router.get("/profiles")
-async def list_available_profiles(db: AsyncSession = Depends(get_db)):
-    prof_by_id, prof_by_lower, hist_by_lower, _ = await _load_ig_lookup(db)
+async def list_available_profiles(
+    exclude_assigned: bool = Query(True),
+    db: AsyncSession = Depends(get_db),
+):
+    prof_by_id, prof_by_lower, hist_by_lower, aliases_by_pid = await _load_ig_lookup(db)
+    assigned_ig_ids: set[str] = set()
+    assigned_ig_usernames: set[str] = set()
+    if exclude_assigned:
+        assigned_res = await db.execute(select(MicroUnitChannel))
+        for ch in assigned_res.scalars().all():
+            if (getattr(ch, "platform", "INSTAGRAM") or "INSTAGRAM").upper() != "INSTAGRAM":
+                continue
+            pid_s = str(ch.instagram_id or "").strip()
+            uname_l = (ch.username or "").strip().lstrip("@").lower()
+            if profile_repo.is_numeric_ig_id(pid_s):
+                assigned_ig_ids.add(pid_s)
+                assigned_ig_usernames.update(aliases_by_pid.get(pid_s, set()))
+            if uname_l:
+                assigned_ig_usernames.add(uname_l)
+                mapped_pid = hist_by_lower.get(uname_l)
+                if mapped_pid:
+                    assigned_ig_ids.add(mapped_pid)
+                    assigned_ig_usernames.update(aliases_by_pid.get(mapped_pid, set()))
+
     profiles_dict = {}
 
     for p in prof_by_id.values():
@@ -616,11 +638,59 @@ async def list_available_profiles(db: AsyncSession = Depends(get_db)):
                     "creator_name": u_clean
                 }
 
-    return sorted(list(profiles_dict.values()), key=lambda x: x["username"].lower())
+    def _is_assigned_ig(pid_val: str | None, uname_val: str | None) -> bool:
+        if not exclude_assigned:
+            return False
+        pid_clean = str(pid_val or "").strip()
+        u_clean_l = (uname_val or "").strip().lstrip("@").lower()
+        if profile_repo.is_numeric_ig_id(pid_clean) and pid_clean in assigned_ig_ids:
+            return True
+        if u_clean_l and u_clean_l in assigned_ig_usernames:
+            return True
+        mapped_pid = hist_by_lower.get(u_clean_l, "") if u_clean_l else ""
+        return bool(mapped_pid and mapped_pid in assigned_ig_ids)
+
+    return sorted(
+        [
+            entry
+            for entry in profiles_dict.values()
+            if not _is_assigned_ig(entry.get("id"), entry.get("username"))
+        ],
+        key=lambda x: x["username"].lower(),
+    )
 
 @router.get("/youtube-channels")
-async def list_available_yt_channels():
-    return await fetch_available_youtube_channels()
+async def list_available_yt_channels(
+    exclude_assigned: bool = Query(True),
+    db: AsyncSession = Depends(get_db),
+):
+    channels = await fetch_available_youtube_channels()
+    if not exclude_assigned:
+        return channels
+
+    assigned_res = await db.execute(select(MicroUnitChannel))
+    assigned_yt_keys: set[str] = set()
+    for ch in assigned_res.scalars().all():
+        if (getattr(ch, "platform", "INSTAGRAM") or "INSTAGRAM").upper() != "YOUTUBE":
+            continue
+        for cand in (ch.username, ch.instagram_id, getattr(ch, "channel_handle", None)):
+            val = str(cand or "").strip().lower()
+            if val:
+                assigned_yt_keys.add(val)
+                assigned_yt_keys.add(val.lstrip("@"))
+
+    filtered = []
+    for yc in channels:
+        cands = (
+            yc.get("youtube_channel_id"),
+            yc.get("id"),
+            yc.get("custom_url"),
+            str(yc.get("custom_url") or "").lstrip("@"),
+        )
+        if any(str(v or "").strip().lower() in assigned_yt_keys for v in cands if v):
+            continue
+        filtered.append(yc)
+    return filtered
 
 @router.get("/configured-runs")
 async def get_configured_runs(year: int = Query(...), db: AsyncSession = Depends(get_db)):
