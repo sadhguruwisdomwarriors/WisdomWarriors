@@ -723,8 +723,15 @@ Substring match: case-insensitive, checked against full reel caption.
 | **Tagged Group Dictionary** | [`backend/repositories/post_repo.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/repositories/post_repo.py) | Master dictionary terms for tag groups. |
 | **Handle Validation Service** | [`backend/services/handle_validation_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/handle_validation_service.py) | Two-tier ID verification (DB -> Apify Actor dSCLg0C3YEZ83HzYX), handle renaming detection, and database sync. |
 | **Profile Repository** | [`backend/repositories/profile_repo.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/repositories/profile_repo.py) | Historical handle tracking and query resolution via permanent numeric Instagram IDs. |
-| **Google Sheets Sync Service** | [`backend/services/google_sheets_sync_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/google_sheets_sync_service.py) | Parses Dedicated & IHI Master Google Sheets, matches DB/handle history, verifies new channels via Apify (`dSCLg0C3YEZ83HzYX`) with safe unverified fallback, and imports selected channels. |
-| **Google Sheets Sync UI** | [`frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx) | Displays categorized sync preview tabs (`New Channels`, `Handle Changed`, `Broken / Deleted`, `Already Tracked`), forwards stored Apify token, and submits selected new channels. |
+| **Google Sheets Sync Service** | [`backend/services/google_sheets_sync_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/google_sheets_sync_service.py) | Parses all 6 Dedicated & IHI Master tabs (`Grades A–E` & `Inactive`), checks `scrape_profiles` for tracked status, normalizes grade/category, verifies new channels via Apify (`dSCLg0C3YEZ83HzYX`), and imports selected channels with numeric IDs. |
+| **Google Sheets Sync UI** | [`frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx) | Displays categorized sync preview tabs across all Dedicated and IHI grades (`New Channels`, `Handle Changed`, `Broken / Deleted`, `Already Tracked`), supports mobile scrolling, forwards stored Apify token, and submits selected new channels. |
+| **Micro Units API & Auto-Sync** | [`backend/routers/micro_units.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/routers/micro_units.py) | Persists IG & YT handle/title updates on load and via `POST /refresh-handles`, schedules 6h background IG refresh, and excludes assigned channels across all units (`exclude_assigned=true`). |
+| **Micro Unit Channel Model** | [`backend/models/micro_unit_channel.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/models/micro_unit_channel.py) | Stores permanent channel identifiers alongside `channel_title` and `channel_handle` (`@handle`). |
+| **YouTube Read Service** | [`backend/services/youtube_read_service.py`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/backend/services/youtube_read_service.py) | Reads live YouTube `title` and `custom_url` (`@handle`) for Wisdom Warriors Micro Units. |
+| **Micro Units Channels Modal** | [`frontend/src/pages/MicroUnits/ManageChannelsModal.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/MicroUnits/ManageChannelsModal.tsx) | Live filtered search picker showing only matching channels unassigned across all Micro Units, plus unit-level `Refresh Handles`. |
+| **Micro Units Dashboard UI** | [`frontend/src/pages/MicroUnits/PocDashboardView.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/MicroUnits/PocDashboardView.tsx) | Displays IG `@handle` and YT `title` + `(@handle)` with live `urlHelpers.ts` links, `Refresh Handles` action, and mobile card view (`md:hidden`). |
+| **Responsive App Shell** | [`frontend/src/App.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/App.tsx) | Responsive mobile top bar, slide-out navigation drawer (`< md`), and collapsible mobile Snapshot Filters. |
+| **Standalone YT Server/UI** | `SadhguruWisdomWarriors_server/src/controllers/microUnitController.js`, `SadhguruWisdomWarriors_frontend/src/pages/MicroUnitsPage.jsx` | Includes `customUrl` in `LIST_CHANNEL_SELECT` and renders YouTube `title` + `(@handle)` in Micro Units chips and picker. |
 
 ---
 
@@ -786,21 +793,57 @@ While Instagram usernames are mutable strings, every creator's underlying numeri
 > **PERMANENT INVIOLABILITY RULE:**  
 > Google Sheets channel sync must **never** falsely mark valid active Instagram profiles as deleted or blocked. Unauthenticated Instagram web API calls and static creator handle blacklists are strictly prohibited.
 
-### A. Strict Profile-Link Extraction (`LINK_INVALID`)
+### A. Multi-Tab Sheet Coverage, Multi-Link Scanning & Strict Profile Extraction (`LINK_INVALID`)
+- **All 6 Grade Tabs for Both Databases:** Both Dedicated Master (`DEDICATED_TABS`) and IHI Master (`IHI_TABS`) must scan all 6 tabs: `Grade A`, `Grade B`, `Grade C`, `Grade D`, `Grade E`, and `Inactive` (`GoogleSheetSyncModal.tsx` renders all grade tabs for both sources).
+- **Position-Independent Multi-Link Extraction:** Scans every cell in each row regardless of column shifts and extracts multiple Instagram links in the same cell (e.g., when a creator lists two Instagram profiles alongside YouTube or Twitter/X links), supporting both `www.instagram.com` and `m.instagram.com` URLs.
 - **Profile URLs Only:** Only Instagram profile URLs (`https://www.instagram.com/<username>/`) or explicit `@handle` references pass extraction into channel handles (`is_valid_ig_handle`).
 - **Non-Profile URLs Rejected:** Individual Instagram Post (`/p/...`), Reel (`/reel/...`), TV (`/tv/...`), and Story (`/stories/...`) URLs cannot resolve directly to a channel handle during CSV parsing and are classified as **`Link Invalid`** (`LINK_INVALID`) until replaced with a valid profile link in the sheet.
 
-### B. Database & Handle History Matching First
-- Before triggering any external verification, parsed handles are checked against `scrape_profiles`, `profiles`, and `profile_handle_history`.
-- Matches automatically classify into **`Already Tracked`** (`ALREADY_TRACKED`) or **`Handle Changed`** (`HANDLE_CHANGED`) with zero external API cost.
+### B. Tracked Status Against `scrape_profiles` & Constraint Normalization
+- **Track Check Uses `scrape_profiles`, Not `profiles` History:** Before and after external verification, a channel must ONLY be classified as **`Already Tracked`** (`ALREADY_TRACKED`) or **`Handle Changed`** (`HANDLE_CHANGED`) if it actually exists in `scrape_profiles` (matched by `username` or permanent numeric `instagram_id` / `instagram_user_id` or linked profile). Profiles cached in `profiles` or `profile_handle_history` from collaborations or lookups that are absent from `scrape_profiles` must remain eligible as **`New Channel`** (`can_add = True`).
+- **Grade & Category Constraint Normalization:** Both `analyze_google_sheets` and `apply_google_sheets_sync` normalize `grade` strictly to `{"A", "B", "C", "D", "E", "Inactive"}` (`normalize_valid_grade`, falling back to the tab's grade) and `category` to `{"Dedicated", "In-house influencer"}` (`normalize_valid_category`). Shifted rows containing URLs or arbitrary text in a grade column must never trigger `scrape_profiles_grade_check` database errors.
+- **Numeric ID Persistence on Sync Apply:** Newly created `ScrapeProfile` rows automatically resolve and store numeric `instagram_id` and `instagram_user_id` via `profile_repo.resolve_ig_identity` when already known.
 
 ### C. Apify Live Verification for New Channels (No `web_profile_info` or Static Blacklists)
 - **Prohibited Endpoint:** Unauthenticated requests to `https://www.instagram.com/api/v1/users/web_profile_info/` return `HTTP 404` for all Instagram accounts and must **never** be used.
 - **No Static Blacklists:** Real creator handles must **never** be hardcoded in a static deleted-handle set (`VERIFIED_DELETED_OR_INVALID` removed; only non-handle words belong in `INVALID_TERMS`).
 - **Apify Verification:** When an Apify token is available (from backend `APIFY_TOKEN` or `localStorage["wisdom-warriors.apify-token"]` sent by the UI), untracked handles are verified via Apify Profile Actor (`dSCLg0C3YEZ83HzYX`).
-  - Returns **`New Channel`** (`NEW_CHANNEL`, `can_add = True`) when Apify returns a valid numeric `id` and `username` (or **`Handle Changed`** / **`Already Tracked`** if that `id` matches an existing tracked profile).
+  - Returns **`New Channel`** (`NEW_CHANNEL`, `can_add = True`) when Apify returns a valid numeric `id` and `username` (or **`Handle Changed`** / **`Already Tracked`** if that `id` matches an existing tracked profile in `scrape_profiles`).
   - Returns **`Channel Deleted / Not Found`** (`CHANNEL_DELETED`) **only** if the Apify actor run finishes with `status == "SUCCEEDED"` and explicitly returns an error or omits that handle.
 
 ### D. Zero-False-Deletion Fallback (`New Channel (Unverified)`)
 - If no Apify token is configured or the Apify check fails or times out, syntax-valid Instagram profile links fall back cleanly to **`New Channel (Unverified)`** (`NEW_CHANNEL`, `can_add = True`) instead of `Channel Deleted / Not Found`.
 - Operators can still select and import those channels into `scrape_profiles` and verify their permanent numeric IDs on the Scrape page via **"🔍 Check Instagram IDs"** before running a posts scrape.
+
+---
+
+## 12. Micro Units Cross-Platform Handle Sync & Channel Picker Rules
+
+> [!IMPORTANT]
+> **PERMANENT IDENTITY & SYNC RULE:**  
+> Micro Units (`micro_unit_channels`) must anchor Instagram channels to permanent numeric IG user IDs (`instagram_id`) and YouTube channels to permanent `UC...` channel IDs (`youtube_channel_id`), never storing `scrape_profiles.id` or handle text as a permanent IG ID.
+
+### A. Permanent Identity & Cross-App Display
+- **Instagram (`micro_unit_channels`):** Must validate/store numeric `instagram_id` (`is_numeric_ig_id`: digits only, ≥ 6 characters) and store `@handle` in `channel_handle`. Clickable links use `getInstagramUrl(username)`.
+- **YouTube (`micro_unit_channels` + Standalone App):**
+  - Combined Wisdom Warriors app stores permanent `UC...` IDs, syncs live `title` and `custom_url` (`@handle`) into `channel_title` and `channel_handle`, and builds links via `getYoutubeUrl(channelId, channel_handle)` (`youtube.com/@handle` when available).
+  - Standalone YouTube app (`SadhguruWisdomWarriors_server` / `SadhguruWisdomWarriors_frontend`) includes `customUrl: true` in `LIST_CHANNEL_SELECT` and displays `title` alongside `customUrl` in Micro Units channel chips and pickers.
+
+### B. Automatic, Background & On-Demand Live Handle Refresh (`force_live`)
+- **On-Load DB + YouTube Sync:** `GET /api/micro-units` and `GET /api/micro-units/{id}/dashboard` persist any handle/title updates from `profiles`, `profile_handle_history`, and live YouTube metadata into `micro_unit_channels` automatically.
+- **Background Stale IG Check (6-Hour Cooldown):** When loading Micro Units or a Unit Dashboard with `APIFY_TOKEN` configured, any IG channel whose `profiles.last_updated_at` is older than 6 hours (or lacks a numeric ID) triggers a non-blocking background Apify refresh (throttled per scope by a 6-hour cooldown).
+- **Live Numeric-ID Refresh (`POST /api/micro-units/refresh-handles` & `force_live=true`):**
+  - Live refresh bypasses the `profiles` DB cache (`force_live=True` in `validate_and_resolve_handles`) and queries Apify by permanent numeric `instagram_id` (falling back to last known username if needed), so renamed Instagram accounts resolve even after their old `@username` stops working.
+  - Renames cascade across `profiles`, `profile_handle_history`, `scrape_profiles`, `micro_unit_channels`, and `monthly_channel_metrics` via `profile_repo.sync_channel_handles_by_identity`.
+- **Legacy Stub Merging & Clean History:** `profile_repo.upsert_profile` releases/merges legacy non-numeric `profiles` rows holding the same `username` (`posts`, `profile_snapshots`, `profile_handle_history`) into the canonical numeric ID row to prevent `profiles_username_key` violations, and `record_handle_history` ignores numeric ID strings.
+
+### C. Edit Creators & Channels Picker (`ManageChannelsModal`)
+- **Cross-Unit Unassigned Exclusion:** `GET /api/micro-units/profiles` and `GET /api/micro-units/youtube-channels` exclude channels already assigned to **any** Micro Unit by default (`exclude_assigned=true`), matching across numeric IDs, historical handle aliases, and YouTube `UC...`/`@handle` keys so both Admins and POCs only see unassigned channels.
+- **Live Filtered Search List:** Both Instagram and YouTube channel pickers hide the full channel list when the search bar is empty and show a clickable filtered list of **only** matching unassigned channels as the user types.
+
+---
+
+## 13. Mobile-Responsive Web UI Rules (`WisdomWarriors/frontend`)
+
+- **Mobile Navigation Shell ([`App.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/App.tsx)):** Desktop sidebar (`w-60`) hides below `md` (`hidden md:flex`) and becomes a sticky mobile top bar (`MobileTopBar`) with a slide-over drawer (`md:hidden`) that closes automatically on route navigation. Global Admin snapshot/date filters collapse behind a `Snapshot Filters` toggle on small screens.
+- **Responsive Views & Tables:** Micro Units Dashboard ([`PocDashboardView.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/MicroUnits/PocDashboardView.tsx)) and Wisdom Warriors list ([`WisdomWarriors/index.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/WisdomWarriors/index.tsx)) render stacked mobile card views (`md:hidden`) while preserving full tables on `md+` screens; sync modals ([`GoogleSheetSyncModal.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx)) and data tables wrap wide tables in `overflow-x-auto` with mobile-friendly spacing.
