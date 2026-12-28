@@ -835,6 +835,7 @@ While Instagram usernames are mutable strings, every creator's underlying numeri
 - **Live Numeric-ID Refresh (`POST /api/micro-units/refresh-handles` & `force_live=true`):**
   - Live refresh bypasses the `profiles` DB cache (`force_live=True` in `validate_and_resolve_handles`) and queries Apify by permanent numeric `instagram_id` (falling back to last known username if needed), so renamed Instagram accounts resolve even after their old `@username` stops working.
   - Renames cascade across `profiles`, `profile_handle_history`, `scrape_profiles`, `micro_unit_channels`, and `monthly_channel_metrics` via `profile_repo.sync_channel_handles_by_identity`.
+  - In `monthly_calculation_service.py`, Micro Units monthly view calculations resolve every Instagram channel through its permanent numeric `instagram_id` + all historical aliases in `profile_handle_history` (`alias_to_canons` / `seen_canons`), aggregating `S1` and `S2` views seamlessly across handle renames without double-counting.
 - **Legacy Stub Merging & Clean History:** `profile_repo.upsert_profile` releases/merges legacy non-numeric `profiles` rows holding the same `username` (`posts`, `profile_snapshots`, `profile_handle_history`) into the canonical numeric ID row to prevent `profiles_username_key` violations, and `record_handle_history` ignores numeric ID strings.
 
 ### C. Edit Creators & Channels Picker (`ManageChannelsModal`)
@@ -847,3 +848,42 @@ While Instagram usernames are mutable strings, every creator's underlying numeri
 
 - **Mobile Navigation Shell ([`App.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/App.tsx)):** Desktop sidebar (`w-60`) hides below `md` (`hidden md:flex`) and becomes a sticky mobile top bar (`MobileTopBar`) with a slide-over drawer (`md:hidden`) that closes automatically on route navigation. Global Admin snapshot/date filters collapse behind a `Snapshot Filters` toggle on small screens.
 - **Responsive Views & Tables:** Micro Units Dashboard ([`PocDashboardView.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/MicroUnits/PocDashboardView.tsx)) and Wisdom Warriors list ([`WisdomWarriors/index.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/WisdomWarriors/index.tsx)) render stacked mobile card views (`md:hidden`) while preserving full tables on `md+` screens; sync modals ([`GoogleSheetSyncModal.tsx`](file:///Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors/frontend/src/pages/WisdomWarriors/GoogleSheetSyncModal.tsx)) and data tables wrap wide tables in `overflow-x-auto` with mobile-friendly spacing.
+
+---
+
+## 14. Hosting, Deployment, Database & RBAC Architecture
+
+### A. Repositories & Auto-Deploy Targets
+Pushing commits to `main` automatically triggers DigitalOcean and Vercel builds/deployments:
+- **Combined Wisdom Warriors App (`sadhguruwisdomwarriors/WisdomWarriors`, branch `main`):**
+  - Local path: `/Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/WisdomWarriors`
+  - Frontend (Vercel): `https://wisdom-warriors.vercel.app` (`frontend/`)
+  - Backend (DigitalOcean FastAPI): `https://insta-app-srsm7.ondigitalocean.app` (`backend/`)
+- **Standalone YouTube App (branch `main`):**
+  - Backend (`IshaProjects/SadhguruWisdomWarriors_server`): `https://seahorse-app-odhgd.ondigitalocean.app` (local: `/Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/SadhguruWisdomWarriors_server`)
+  - Frontend (`IshaProjects/SadhguruWisdomWarriors`): `https://sadhguru-wisdom-warriors-mu.vercel.app` (local: `/Users/sadhguruwisdomwarrior/.gemini/antigravity/scratch/SadhguruWisdomWarriors_frontend`)
+
+### B. Database Topology & Schema Conventions
+- **Primary Database (Supabase PostgreSQL):** Stores `profiles`, `profile_handle_history`, `scrape_profiles`, `scrape_runs`, `post_snapshots`, `profile_snapshots`, `micro_units`, `micro_unit_creators`, `micro_unit_channels`, `monthly_channel_metrics`, and `users`.
+  - When connecting with `asyncpg` via Supabase transaction pooler (port `6543`), use `statement_cache_size=0`; keep session pooler connections (port `5432`) short to avoid `EMAXCONNSESSION`.
+- **YouTube Database (Secondary Supabase PostgreSQL + REST Fallback):** Read via `youtube_database_url` (port `6543`) or `youtube_supabase_url` REST API (`backend/services/youtube_read_service.py`) to fetch YouTube channels (`title`, `custom_url`) and compute dynamic monthly YouTube views/video counts.
+- **`micro_unit_channels` Column Conventions:**
+  - `platform`: `"INSTAGRAM"` or `"YOUTUBE"`.
+  - `instagram_id`: Numeric IG user ID (for Instagram) OR `UC...` YouTube channel ID (for YouTube).
+  - `username`: Current IG handle (no `@`, for Instagram) OR `UC...` YouTube channel ID (for YouTube).
+  - `channel_title`: `@handle` (for Instagram) OR live YouTube channel title (for YouTube).
+  - `channel_handle`: `@handle` for both Instagram and YouTube (`custom_url`).
+
+### C. Google Sheets Configuration (`google_sheets_sync_service.py`)
+- **Dedicated Master Sheet:** `DEDICATED_SPREADSHEET_ID = "1rF7tGOjn5gdEWnn3DEwao51wPvDIf2xLgD_WJk47xA0"` (`Grade A` gid `0`, `Grade B` `1853726635`, `Grade C` `690782911`, `Grade D` `859249885`, `Grade E` `200360753`, `Inactive` `157504391`).
+- **IHI Master Sheet:** `IHI_SPREADSHEET_ID = "1J027IUUkk6wWvbactK6qgRwYUWoEafIxIScQwiDq1BU"` (`Grade A` gid `397885559`, `Grade B` `1717587509`, `Grade C` `1113373526`, `Grade D` `1151599086`, `Grade E` `1769283056`, `Inactive` `1922340728`).
+
+### D. Roles & Micro Units RBAC (`App.tsx` & `micro_units.py`)
+- **`ADMIN`:** Full access to Dashboard, Wisdom Warriors, Micro Units, Profiles, Posts, AI Chat, Scrapers, Compare Runs, and Schedules.
+- **`MU_LEAD`:** Scoped to Micro Units (`/micro-units`, `/micro-units/:id`) with unit management, creation/deletion, and POC approval permissions (`require_admin_or_mu_lead`).
+- **`POC`:** Scoped strictly to their assigned Micro Unit (`/micro-units`, `/micro-units/:id`, enforced via `check_unit_access`).
+
+### E. Build & Verification Notes
+- Frontend check: `npm --prefix frontend run build` (`tsc -b && vite build`).
+- Backend syntax check: `python3 -m py_compile ...`.
+- Avoid staging untracked local report scripts (`generate_*.py`) or generated `.xlsx`/`.pptx`/`.pdf` exports when committing code changes.

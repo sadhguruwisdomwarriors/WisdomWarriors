@@ -1,12 +1,16 @@
 import json
+from collections import defaultdict
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.dialects.postgresql import insert
 from backend.models.micro_unit_channel import MicroUnitChannel
 from backend.models.post_snapshot import PostSnapshot
 from backend.models.monthly_channel_metric import MonthlyChannelMetric
+from backend.models.profile import Profile
+from backend.models.profile_handle_history import ProfileHandleHistory
 from backend.models.scrape_profile import ScrapeProfile
 from backend.repositories.analytics_repo import check_post_matches_filters
+from backend.repositories.profile_repo import is_numeric_ig_id
 
 
 def _get_prior_6_months(year: int, month: int) -> list[str]:
@@ -51,7 +55,8 @@ async def _get_views_and_posts_for_snapshot_month(
     db: AsyncSession,
     run_id: int,
     month_str: str,
-    target_usernames: set[str],
+    alias_to_canons: dict[str, set[str]],
+    target_canons: set[str],
     category_map: dict[str, str],
 ) -> tuple[dict[str, float], dict[str, int], dict[str, int], dict[str, int]]:
     stmt = (
@@ -73,10 +78,10 @@ async def _get_views_and_posts_for_snapshot_month(
             unique_posts_by_id[pid] = p
     posts = list(unique_posts_by_id.values())
 
-    views_by_user = {u: 0.0 for u in target_usernames}
-    post_counts = {u: 0 for u in target_usernames}
-    reels_counts = {u: 0 for u in target_usernames}
-    static_counts = {u: 0 for u in target_usernames}
+    views_by_canon = {c: 0.0 for c in target_canons}
+    post_counts = {c: 0 for c in target_canons}
+    reels_counts = {c: 0 for c in target_canons}
+    static_counts = {c: 0 for c in target_canons}
 
     for p in posts:
         owner = (p.owner_username or "").strip().lstrip("@").lower()
@@ -101,23 +106,27 @@ async def _get_views_and_posts_for_snapshot_month(
 
         matches_filter, _, _, _ = check_post_matches_filters(p)
 
+        seen_canons: set[str] = set()
         for part in participants:
-            if part in target_usernames:
-                user_cat = category_map.get(part, "Dedicated")
+            for canon in alias_to_canons.get(part, ()):
+                if canon in seen_canons:
+                    continue
+                seen_canons.add(canon)
+                user_cat = category_map.get(canon, "Dedicated")
                 is_ihi = user_cat.strip().lower() == "in-house influencer"
 
                 # Dedicated channels get all posts/reels; IHI channels get only filtered ones
                 if is_ihi and not matches_filter:
                     continue
 
-                views_by_user[part] += shared_views
-                post_counts[part] += 1
+                views_by_canon[canon] += shared_views
+                post_counts[canon] += 1
                 if is_reel:
-                    reels_counts[part] += 1
+                    reels_counts[canon] += 1
                 else:
-                    static_counts[part] += 1
+                    static_counts[canon] += 1
 
-    return views_by_user, post_counts, reels_counts, static_counts
+    return views_by_canon, post_counts, reels_counts, static_counts
 
 
 async def calculate_monthly_metrics(
@@ -132,27 +141,84 @@ async def calculate_monthly_metrics(
     if not channels:
         return {"channels_processed": 0}
 
-    profiles_result = await db.execute(
-        select(ScrapeProfile.username, ScrapeProfile.category).where(ScrapeProfile.username.is_not(None))
-    )
-    category_map = {
-        u.strip().lstrip("@").lower(): (cat or "Dedicated")
-        for u, cat in profiles_result.all()
-        if u and u.strip()
-    }
+    profs_res = await db.execute(select(Profile))
+    profs = profs_res.scalars().all()
+    prof_by_id = {str(p.id).strip(): p for p in profs if p.id}
+    pid_by_lower: dict[str, str] = {}
+    aliases_by_pid: dict[str, set[str]] = defaultdict(set)
+    for p in profs:
+        pid = str(p.id or "").strip()
+        if p.username and is_numeric_ig_id(pid):
+            ul = p.username.strip().lstrip("@").lower()
+            pid_by_lower[ul] = pid
+            aliases_by_pid[pid].add(ul)
+
+    hist_res = await db.execute(select(ProfileHandleHistory))
+    for h_row in hist_res.scalars().all():
+        pid = str(h_row.profile_id or "").strip()
+        if h_row.handle and is_numeric_ig_id(pid):
+            hl = h_row.handle.strip().lstrip("@").lower()
+            pid_by_lower.setdefault(hl, pid)
+            aliases_by_pid[pid].add(hl)
+
+    profiles_result = await db.execute(select(ScrapeProfile))
+    sp_rows = profiles_result.scalars().all()
+    raw_sp_cat_by_lower: dict[str, str] = {}
+    raw_sp_cat_by_pid: dict[str, str] = {}
+    for sp in sp_rows:
+        cat = sp.category or "Dedicated"
+        if sp.username and sp.username.strip():
+            ul = sp.username.strip().lstrip("@").lower()
+            raw_sp_cat_by_lower[ul] = cat
+            mapped_pid = pid_by_lower.get(ul)
+            if mapped_pid:
+                raw_sp_cat_by_pid[mapped_pid] = cat
+        for cand in (sp.instagram_id, sp.instagram_user_id):
+            if is_numeric_ig_id(cand):
+                raw_sp_cat_by_pid[str(cand).strip()] = cat
+                if sp.username and sp.username.strip():
+                    ul = sp.username.strip().lstrip("@").lower()
+                    pid_by_lower.setdefault(ul, str(cand).strip())
+                    aliases_by_pid[str(cand).strip()].add(ul)
 
     target_year_month = f"{year}-{month:02d}"
     prior_months = _get_prior_6_months(year, month)
 
-    target_usernames = {
-        c.username.strip().lstrip("@").lower()
-        for c in channels
+    ig_channels = [
+        c for c in channels
         if (getattr(c, "platform", "INSTAGRAM") or "INSTAGRAM").upper() == "INSTAGRAM"
-    }
+    ]
+    channel_to_canon: dict[int, str] = {}
+    alias_to_canons: dict[str, set[str]] = defaultdict(set)
+    category_map: dict[str, str] = {}
+    target_canons: set[str] = set()
 
-    channel_totals: dict[str, float] = {u: 0.0 for u in target_usernames}
-    s2_window_totals: dict[str, float] = {u: 0.0 for u in target_usernames}
-    channel_active_months: dict[str, set[str]] = {u: set() for u in target_usernames}
+    for ch in ig_channels:
+        clean_u = (ch.username or "").strip().lstrip("@").lower()
+        ch_pid = str(ch.instagram_id or "").strip()
+        resolved_pid = (
+            ch_pid if is_numeric_ig_id(ch_pid)
+            else pid_by_lower.get(clean_u)
+        )
+        canon = resolved_pid or clean_u
+        if not canon:
+            continue
+        channel_to_canon[ch.id] = canon
+        target_canons.add(canon)
+        if clean_u:
+            alias_to_canons[clean_u].add(canon)
+        if resolved_pid:
+            for al in aliases_by_pid.get(resolved_pid, set()):
+                alias_to_canons[al].add(canon)
+        category_map[canon] = (
+            (raw_sp_cat_by_pid.get(resolved_pid) if resolved_pid else None)
+            or raw_sp_cat_by_lower.get(clean_u)
+            or "Dedicated"
+        )
+
+    channel_totals: dict[str, float] = {c: 0.0 for c in target_canons}
+    s2_window_totals: dict[str, float] = {c: 0.0 for c in target_canons}
+    channel_active_months: dict[str, set[str]] = {c: set() for c in target_canons}
 
     # Identify channels that were actively scraped in Snapshot 1
     s1_check_stmt = (
@@ -165,17 +231,19 @@ async def calculate_monthly_metrics(
     for row in s1_rows:
         owner = (row[0] or "").strip().lstrip("@").lower()
         if owner:
-            s1_active_users.add(owner)
+            for c_key in alias_to_canons.get(owner, ()):
+                s1_active_users.add(c_key)
         url = (row[1] or "").lower()
-        for uname in target_usernames:
-            if uname in url:
-                s1_active_users.add(uname)
+        for alias_u, c_keys in alias_to_canons.items():
+            if alias_u in url:
+                s1_active_users.update(c_keys)
         coauthors = _extract_coauthors(row[2])
         for ca in coauthors:
-            s1_active_users.add(ca)
+            for c_key in alias_to_canons.get(ca, ()):
+                s1_active_users.add(c_key)
 
-    s1_prior_window_totals: dict[str, float] = {u: 0.0 for u in target_usernames}
-    s1_active_months: dict[str, set[str]] = {u: set() for u in target_usernames}
+    s1_prior_window_totals: dict[str, float] = {c: 0.0 for c in target_canons}
+    s1_active_months: dict[str, set[str]] = {c: set() for c in target_canons}
 
     # 1. Calculate prior 6 months decay/growth delta (S2 - S1)
     for prior_m in prior_months:
@@ -183,29 +251,31 @@ async def calculate_monthly_metrics(
             db=db,
             run_id=snapshot1_run_id,
             month_str=prior_m,
-            target_usernames=target_usernames,
+            alias_to_canons=alias_to_canons,
+            target_canons=target_canons,
             category_map=category_map,
         )
         s2_views, s2_posts, _, _ = await _get_views_and_posts_for_snapshot_month(
             db=db,
             run_id=snapshot2_run_id,
             month_str=prior_m,
-            target_usernames=target_usernames,
+            alias_to_canons=alias_to_canons,
+            target_canons=target_canons,
             category_map=category_map,
         )
 
-        for uname in target_usernames:
-            s1_prior_window_totals[uname] += s1_views[uname]
-            if s1_views[uname] > 0:
-                s1_active_months[uname].add(prior_m)
+        for canon in target_canons:
+            s1_prior_window_totals[canon] += s1_views[canon]
+            if s1_views[canon] > 0:
+                s1_active_months[canon].add(prior_m)
 
-            s2_window_totals[uname] += s2_views[uname]
-            if s2_views[uname] > 0 or s2_posts.get(uname, 0) > 0:
-                channel_active_months[uname].add(prior_m)
+            s2_window_totals[canon] += s2_views[canon]
+            if s2_views[canon] > 0 or s2_posts.get(canon, 0) > 0:
+                channel_active_months[canon].add(prior_m)
 
-            if uname in s1_active_users:
-                month_delta = max(0.0, s2_views[uname] - s1_views[uname])
-                channel_totals[uname] += month_delta
+            if canon in s1_active_users:
+                month_delta = max(0.0, s2_views[canon] - s1_views[canon])
+                channel_totals[canon] += month_delta
 
     # 2. Add target month views and post counts directly from S2
     target_s2_views, post_counts_by_user, reels_counts_by_user, static_counts_by_user = (
@@ -213,31 +283,32 @@ async def calculate_monthly_metrics(
             db=db,
             run_id=snapshot2_run_id,
             month_str=target_year_month,
-            target_usernames=target_usernames,
+            alias_to_canons=alias_to_canons,
+            target_canons=target_canons,
             category_map=category_map,
         )
     )
 
     max_window_months = len(prior_months) + 1  # e.g., 6 prior months + 1 target month = 7 months
 
-    for uname in target_usernames:
-        s2_window_totals[uname] += target_s2_views[uname]
-        if target_s2_views[uname] > 0 or post_counts_by_user.get(uname, 0) > 0:
-            channel_active_months[uname].add(target_year_month)
+    for canon in target_canons:
+        s2_window_totals[canon] += target_s2_views[canon]
+        if target_s2_views[canon] > 0 or post_counts_by_user.get(canon, 0) > 0:
+            channel_active_months[canon].add(target_year_month)
 
-        if uname in s1_active_users:
+        if canon in s1_active_users:
             # Check Case 2: Total Channel Crawl Dropout (S1 > 0, but S2 completely failed = 0 posts/views)
-            if not channel_active_months[uname] and s1_prior_window_totals[uname] > 0:
-                s1_div = max(1, len(s1_active_months[uname]))
-                channel_totals[uname] = s1_prior_window_totals[uname] / s1_div
+            if not channel_active_months[canon] and s1_prior_window_totals[canon] > 0:
+                s1_div = max(1, len(s1_active_months[canon]))
+                channel_totals[canon] = s1_prior_window_totals[canon] / s1_div
             else:
-                channel_totals[uname] += target_s2_views[uname]
+                channel_totals[canon] += target_s2_views[canon]
         else:
             # Case 6: Newly Scraped Channel (not in Snapshot 1).
             # Avoid attributing multiple months of lifetime cumulative views to this single month.
             # Dynamically determine the number of months based on available scraped data from start date:
-            if channel_active_months[uname]:
-                earliest_ym = min(channel_active_months[uname])
+            if channel_active_months[canon]:
+                earliest_ym = min(channel_active_months[canon])
                 ey, em = map(int, earliest_ym.split("-"))
                 ty, tm = year, month
                 span_months = (ty - ey) * 12 + (tm - em) + 1
@@ -245,7 +316,7 @@ async def calculate_monthly_metrics(
             else:
                 months_divisor = 1
 
-            channel_totals[uname] = s2_window_totals[uname] / months_divisor
+            channel_totals[canon] = s2_window_totals[canon] / months_divisor
 
     # 3. Upsert into monthly_channel_metrics
     prev_month_num = month - 1
@@ -257,20 +328,28 @@ async def calculate_monthly_metrics(
 
     channels_processed = 0
 
-    for channel in channels:
-        platform = (getattr(channel, "platform", "INSTAGRAM") or "INSTAGRAM").upper()
-        if platform != "INSTAGRAM":
+    for channel in ig_channels:
+        canon = channel_to_canon.get(channel.id)
+        if not canon:
             continue
+        prof = prof_by_id.get(canon) if is_numeric_ig_id(canon) else None
+        live_ig_id = canon if is_numeric_ig_id(canon) else (channel.instagram_id or channel.username)
+        live_username = (prof.username.strip().lstrip("@") if (prof and prof.username) else channel.username)
+        if is_numeric_ig_id(canon) and not is_numeric_ig_id(channel.instagram_id):
+            channel.instagram_id = canon
+        if prof and prof.username and (channel.username or "").strip().lstrip("@").lower() != live_username.lower():
+            channel.username = live_username
+            channel.channel_handle = f"@{live_username}"
+            channel.channel_title = f"@{live_username}"
 
-        clean_name = channel.username.strip().lstrip("@").lower()
-        total_delta = channel_totals.get(clean_name, 0.0)
-        p_count = post_counts_by_user.get(clean_name, 0)
-        r_count = reels_counts_by_user.get(clean_name, 0)
-        s_count = static_counts_by_user.get(clean_name, 0)
+        total_delta = channel_totals.get(canon, 0.0)
+        p_count = post_counts_by_user.get(canon, 0)
+        r_count = reels_counts_by_user.get(canon, 0)
+        s_count = static_counts_by_user.get(canon, 0)
         views_per_post = total_delta / p_count if p_count > 0 else 0.0
 
         prev_metric_query = select(MonthlyChannelMetric.monthly_views).where(
-            (MonthlyChannelMetric.instagram_id == channel.instagram_id)
+            (MonthlyChannelMetric.instagram_id == live_ig_id)
             & (MonthlyChannelMetric.year_month == prev_year_month_str)
         )
         prev_metric_result = await db.execute(prev_metric_query)
@@ -281,8 +360,8 @@ async def calculate_monthly_metrics(
             growth_percent = ((total_delta - prev_views) / prev_views) * 100
 
         stmt = insert(MonthlyChannelMetric).values(
-            instagram_id=channel.instagram_id,
-            username=channel.username,
+            instagram_id=live_ig_id,
+            username=live_username,
             year_month=target_year_month,
             monthly_views=total_delta,
             previous_monthly_views=prev_views,
