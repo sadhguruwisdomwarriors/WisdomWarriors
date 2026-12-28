@@ -244,12 +244,12 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
     .filter(c => !ytSearchTerm || c.title.toLowerCase().includes(ytSearchTerm.toLowerCase()) || c.custom_url.toLowerCase().includes(ytSearchTerm.toLowerCase()));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-gray-900 border border-gray-700 rounded-2xl p-6 w-full max-w-2xl shadow-2xl my-auto max-h-[90vh] flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto">
+      <div className="bg-gray-900 border border-gray-700 rounded-2xl p-4 sm:p-6 w-full max-w-2xl shadow-2xl my-auto max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="flex justify-between items-center mb-4 pb-3 border-b border-gray-800 flex-shrink-0">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 pb-3 border-b border-gray-800 flex-shrink-0">
           <div>
-            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+            <h2 className="text-lg sm:text-xl font-bold text-white flex flex-wrap items-center gap-2">
               <span>Edit Creators & Channels</span>
               <span className="bg-purple-950 text-purple-300 text-xs px-2.5 py-0.5 rounded-full border border-purple-800">
                 {unit.name}
@@ -259,7 +259,7 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
               Add Content Creators & POC channels, then assign multiple YouTube and Instagram accounts to each
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 self-end sm:self-auto">
             <button
               type="button"
               onClick={handleRefreshUnitHandles}
@@ -316,7 +316,7 @@ export default function ManageChannelsModal({ unit, onClose }: ManageChannelsMod
               <UserPlus size={14} />
               Add Content Creator to this Unit
             </h3>
-            <form onSubmit={handleCreateCreatorSubmit} className="flex gap-2">
+            <form onSubmit={handleCreateCreatorSubmit} className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 placeholder="Enter Content Creator Name (e.g. Sanjeev Yogii, Priya Sharma)"

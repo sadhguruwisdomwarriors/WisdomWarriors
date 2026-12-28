@@ -181,7 +181,7 @@ export default function PostsPage({ selectedSnapshotRunId }: PostsPageProps) {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-bold">Posts</h1>
-      <div className="bg-gray-900 rounded-xl border border-gray-800 p-5">
+      <div className="bg-gray-900 rounded-xl border border-gray-800 p-3 sm:p-5">
         <div className="space-y-4">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
             <div className="flex-1">

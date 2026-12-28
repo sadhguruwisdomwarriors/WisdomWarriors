@@ -12,16 +12,18 @@ export function ProfileDetail() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-start gap-4">
-        {profile.profile_pic_url && (
-          <img src={profile.profile_pic_url} alt={profile.username} className="w-16 h-16 rounded-full" />
-        )}
-        <div className="min-w-0 flex-1">
-          <h2 className="text-lg md:text-xl font-bold break-all">@{profile.username}</h2>
-          <p className="text-gray-400 text-sm">{profile.full_name}</p>
-          {profile.biography && <p className="text-gray-300 text-sm mt-1 max-w-lg">{profile.biography}</p>}
+      <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+        <div className="flex items-start gap-4 min-w-0 flex-1">
+          {profile.profile_pic_url && (
+            <img src={profile.profile_pic_url} alt={profile.username} className="w-14 h-14 sm:w-16 sm:h-16 rounded-full flex-shrink-0" />
+          )}
+          <div className="min-w-0 flex-1">
+            <h2 className="text-lg md:text-xl font-bold break-all">@{profile.username}</h2>
+            <p className="text-gray-400 text-sm">{profile.full_name}</p>
+            {profile.biography && <p className="text-gray-300 text-sm mt-1 max-w-lg">{profile.biography}</p>}
+          </div>
         </div>
-        <div className="ml-auto grid grid-cols-3 gap-4 text-center">
+        <div className="w-full sm:w-auto sm:ml-auto grid grid-cols-3 gap-4 text-center pt-2 sm:pt-0 border-t border-gray-800 sm:border-t-0">
           <div><p className="text-xl font-bold">{profile.followers_count.toLocaleString()}</p><p className="text-xs text-gray-400">Followers</p></div>
           <div><p className="text-xl font-bold">{profile.follows_count.toLocaleString()}</p><p className="text-xs text-gray-400">Following</p></div>
           <div><p className="text-xl font-bold">{profile.posts_count.toLocaleString()}</p><p className="text-xs text-gray-400">Posts</p></div>

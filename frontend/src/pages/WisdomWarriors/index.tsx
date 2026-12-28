@@ -641,31 +641,31 @@ export default function WisdomWarriorsPage({ selectedSnapshotRunId, selectedMont
   const tabs: Tab[] = ["Dedicated", "In-house influencer"]
 
   return (
-    <div className="space-y-4 p-6">
+    <div className="space-y-4 sm:p-4 md:p-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-white">Wisdom Warriors</h1>
-          <p className="text-sm text-gray-400 mt-0.5">Manage influencer profiles tracked by the scraper</p>
+          <h1 className="text-xl sm:text-2xl font-bold text-white">Wisdom Warriors</h1>
+          <p className="text-xs sm:text-sm text-gray-400 mt-0.5">Manage influencer profiles tracked by the scraper</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <button
             onClick={() => setShowSheetSyncModal(true)}
-            className="flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm text-white transition-colors hover:bg-emerald-600 shadow-md shadow-emerald-950/40"
+            className="flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 sm:py-1.5 text-xs sm:text-sm text-white transition-colors hover:bg-emerald-600 shadow-md shadow-emerald-950/40"
           >
             <FileSpreadsheet size={15} />
             Sync Google Sheet
           </button>
           <button
             onClick={() => setShowModal(true)}
-            className="flex items-center gap-2 rounded-lg bg-purple-700 px-3 py-1.5 text-sm text-white transition-colors hover:bg-purple-600"
+            className="flex items-center gap-1.5 rounded-lg bg-purple-700 px-3 py-2 sm:py-1.5 text-xs sm:text-sm text-white transition-colors hover:bg-purple-600"
           >
             <UserPlus size={15} />
             Add Influencer
           </button>
           <button
             onClick={() => setShowBulkModal(true)}
-            className="flex items-center gap-2 rounded-lg border border-gray-700 px-3 py-1.5 text-sm text-gray-200 transition-colors hover:bg-gray-800"
+            className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-2 sm:py-1.5 text-xs sm:text-sm text-gray-200 transition-colors hover:bg-gray-800"
           >
             <Upload size={15} />
             Bulk Add
@@ -702,7 +702,7 @@ export default function WisdomWarriorsPage({ selectedSnapshotRunId, selectedMont
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-gray-800">
+      <div className="flex gap-1 border-b border-gray-800 overflow-x-auto">
         {tabs.map(tab => (
           <button
             key={tab}
@@ -741,7 +741,7 @@ export default function WisdomWarriorsPage({ selectedSnapshotRunId, selectedMont
         </p>
       </div>
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 xl:grid-cols-6">
         {gradeSummaries.map(summary => (
           <div key={summary.grade} className="rounded-xl border border-gray-800 bg-gray-900/70 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -914,8 +914,94 @@ export default function WisdomWarriorsPage({ selectedSnapshotRunId, selectedMont
         </div>
       )}
 
-      {/* Table */}
-      <div className="rounded-xl border border-gray-800 overflow-hidden">
+      {/* Mobile Cards (< md) */}
+      <div className="md:hidden space-y-2.5">
+        {isLoading && (
+          <div className="rounded-xl border border-gray-800 bg-gray-950 px-4 py-8 text-center text-gray-500 text-sm">
+            Loading…
+          </div>
+        )}
+        {!isLoading && rows.length === 0 && (
+          <div className="rounded-xl border border-gray-800 bg-gray-950 px-4 py-8 text-center text-gray-500 text-sm">
+            No {activeTab} influencers yet. Click <span className="text-purple-400">Add Influencer</span> to get started.
+          </div>
+        )}
+        {rows.map((warrior, idx) => {
+          const mv = monthlyViewsByUsername.get(warrior.username.toLowerCase())
+          return (
+            <div key={warrior.id} className="rounded-xl border border-gray-800 bg-gray-950 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <a
+                  href={`https://www.instagram.com/${warrior.username}/`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-2.5 min-w-0 font-medium text-gray-100 hover:text-purple-400"
+                >
+                  <span className="text-xs text-gray-500 w-5 flex-shrink-0">#{idx + 1}</span>
+                  {warrior.profile_pic_url ? (
+                    <img
+                      src={warrior.profile_pic_url}
+                      alt={warrior.username}
+                      className="w-8 h-8 rounded-full object-cover flex-shrink-0 ring-1 ring-gray-700"
+                    />
+                  ) : (
+                    <span className="w-8 h-8 rounded-full bg-gray-800 ring-1 ring-gray-700 flex-shrink-0 flex items-center justify-center text-xs font-semibold text-gray-400 uppercase">
+                      {warrior.username.charAt(0)}
+                    </span>
+                  )}
+                  <span className="truncate text-sm">@{warrior.username}</span>
+                </a>
+                <GradeBadge grade={warrior.grade} />
+              </div>
+
+              <div className="flex items-center justify-between text-xs border-t border-gray-800/80 pt-2">
+                <div>
+                  <span className="text-gray-400">Views ({effectiveMonth}): </span>
+                  <span className="font-semibold text-white">
+                    {isMonthlyViewsLoading ? "..." : formatViewCount(mv?.total_views ?? 0)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setEditing(warrior)}
+                    className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+                    title="Edit"
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  {deleteConfirm === warrior.id ? (
+                    <span className="flex items-center gap-1">
+                      <button
+                        onClick={() => handleDelete(warrior.id)}
+                        className="px-2 py-1 text-xs bg-red-700 hover:bg-red-600 text-white rounded"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        onClick={() => setDeleteConfirm(null)}
+                        className="px-2 py-1 text-xs text-gray-400 hover:text-gray-200"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => setDeleteConfirm(warrior.id)}
+                      className="p-1.5 rounded-lg text-gray-400 hover:text-red-400 hover:bg-gray-800 transition-colors"
+                      title="Delete"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      {/* Desktop Table (>= md) */}
+      <div className="hidden md:block rounded-xl border border-gray-800 overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="bg-gray-900 text-gray-400 text-xs uppercase tracking-wide">

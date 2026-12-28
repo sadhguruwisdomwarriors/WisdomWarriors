@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { BrowserRouter, Routes, Route, NavLink, useLocation, Navigate } from "react-router-dom"
-import { LayoutDashboard, Users, FileText, CalendarClock, MessageSquare, Search, ShieldCheck, ChevronDown, ChevronRight, GitCompare, Swords, Grid3X3, LogOut, User as UserIcon } from "lucide-react"
+import { LayoutDashboard, Users, FileText, CalendarClock, MessageSquare, Search, ShieldCheck, ChevronDown, ChevronRight, GitCompare, Swords, Grid3X3, LogOut, User as UserIcon, Menu, X, SlidersHorizontal } from "lucide-react"
 import { clsx } from "clsx"
 import DashboardPage from "./pages/Dashboard"
 import ProfilesPage from "./pages/Profiles"
@@ -58,7 +58,17 @@ const ADMIN_SCRAPER_NAV = [
   { to: "/schedules", icon: CalendarClock, label: "Schedules" },
 ]
 
-function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () => void }) {
+function Sidebar({
+  currentUser,
+  onLogout,
+  mobileOpen,
+  onCloseMobile,
+}: {
+  currentUser: User;
+  onLogout: () => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}) {
   const location = useLocation()
   const isAdmin = currentUser.role === "ADMIN"
   const isMuLead = currentUser.role === "MU_LEAD"
@@ -67,14 +77,24 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
 
   const navItems = isAdmin ? ADMIN_MAIN_NAV : POC_MAIN_NAV
 
-  return (
-    <aside className="w-60 flex-shrink-0 border-r border-gray-800 flex flex-col justify-between py-6 px-3 bg-gray-950">
+  const sidebarBody = (
+    <div className="flex flex-col justify-between h-full py-5 px-3 bg-gray-950 overflow-y-auto">
       <div className="flex flex-col gap-1">
-        <div className="px-3 mb-6 flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center flex-shrink-0 border border-gray-700 bg-gray-900 shadow-md">
-            <img src="/wisdom_warriors_logo.jpg" alt="Wisdom Warriors" className="w-full h-full object-cover" />
+        <div className="px-3 mb-5 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center flex-shrink-0 border border-gray-700 bg-gray-900 shadow-md">
+              <img src="/wisdom_warriors_logo.jpg" alt="Wisdom Warriors" className="w-full h-full object-cover" />
+            </div>
+            <span className="text-sm font-bold text-white tracking-tight leading-tight">Wisdom Warriors<br /><span className="text-gray-400 font-normal text-xs">Analytics</span></span>
           </div>
-          <span className="text-sm font-bold text-white tracking-tight leading-tight">Wisdom Warriors<br /><span className="text-gray-400 font-normal text-xs">Analytics</span></span>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close navigation menu"
+            className="md:hidden p-2 rounded-lg text-gray-400 hover:text-white hover:bg-gray-900"
+          >
+            <X size={18} />
+          </button>
         </div>
 
         {navItems.map(({ to, icon: Icon, label, end }) => (
@@ -82,9 +102,10 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
             key={to}
             to={to}
             end={end}
+            onClick={onCloseMobile}
             className={({ isActive }) =>
               clsx(
-                "flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors",
+                "flex items-center gap-3 px-3 py-2.5 md:py-2 rounded-lg text-sm transition-colors",
                 isActive
                   ? "bg-purple-800 text-white font-medium shadow-sm shadow-purple-900/50"
                   : "text-gray-400 hover:text-white hover:bg-gray-900"
@@ -102,7 +123,7 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
             <button
               onClick={() => setAdminOpen(o => !o)}
               className={clsx(
-                "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors",
+                "w-full flex items-center gap-3 px-3 py-2.5 md:py-2 rounded-lg text-sm transition-colors",
                 adminActive
                   ? "text-white"
                   : "text-gray-400 hover:text-white hover:bg-gray-900"
@@ -119,9 +140,10 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
                   <NavLink
                     key={to}
                     to={to}
+                    onClick={onCloseMobile}
                     className={({ isActive }) =>
                       clsx(
-                        "flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs transition-colors",
+                        "flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg text-xs transition-colors",
                         isActive
                           ? "bg-purple-800 text-white font-medium"
                           : "text-gray-400 hover:text-white hover:bg-gray-900"
@@ -138,9 +160,10 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
                   <NavLink
                     key={to}
                     to={to}
+                    onClick={onCloseMobile}
                     className={({ isActive }) =>
                       clsx(
-                        "flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs transition-colors",
+                        "flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg text-xs transition-colors",
                         isActive
                           ? "bg-purple-800 text-white font-medium"
                           : "text-gray-400 hover:text-white hover:bg-gray-900"
@@ -157,9 +180,10 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
                   <NavLink
                     key={to}
                     to={to}
+                    onClick={onCloseMobile}
                     className={({ isActive }) =>
                       clsx(
-                        "flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs transition-colors",
+                        "flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg text-xs transition-colors",
                         isActive
                           ? "bg-purple-800 text-white font-medium"
                           : "text-gray-400 hover:text-white hover:bg-gray-900"
@@ -176,9 +200,10 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
                   <NavLink
                     key={to}
                     to={to}
+                    onClick={onCloseMobile}
                     className={({ isActive }) =>
                       clsx(
-                        "flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs transition-colors",
+                        "flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg text-xs transition-colors",
                         isActive
                           ? "bg-purple-800 text-white font-medium"
                           : "text-gray-400 hover:text-white hover:bg-gray-900"
@@ -196,7 +221,7 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
       </div>
 
       {/* User profile footer */}
-      <div className="pt-4 border-t border-gray-800 flex items-center justify-between gap-2 px-1">
+      <div className="pt-4 mt-4 border-t border-gray-800 flex items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2 overflow-hidden">
           <div className="w-8 h-8 rounded-full bg-gray-800 border border-gray-700 flex items-center justify-center flex-shrink-0 text-purple-400">
             <UserIcon size={16} />
@@ -220,12 +245,52 @@ function Sidebar({ currentUser, onLogout }: { currentUser: User; onLogout: () =>
         <button
           onClick={onLogout}
           title="Log Out"
-          className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-gray-900 rounded-lg transition-colors"
+          className="p-2 text-gray-400 hover:text-red-400 hover:bg-gray-900 rounded-lg transition-colors"
         >
           <LogOut size={16} />
         </button>
       </div>
-    </aside>
+    </div>
+  )
+
+  return (
+    <>
+      <aside className="hidden md:flex w-60 flex-shrink-0 border-r border-gray-800 flex-col bg-gray-950">
+        {sidebarBody}
+      </aside>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" onClick={onCloseMobile} />
+          <aside className="relative z-10 w-72 max-w-[85vw] h-full border-r border-gray-800 bg-gray-950 shadow-2xl">
+            {sidebarBody}
+          </aside>
+        </div>
+      )}
+    </>
+  )
+}
+
+function MobileTopBar({ currentUser, onOpenMenu }: { currentUser: User; onOpenMenu: () => void }) {
+  return (
+    <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-3 px-3 py-2.5 border-b border-gray-800 bg-gray-950/95 backdrop-blur">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          aria-label="Open navigation menu"
+          className="p-2 -ml-1 rounded-lg bg-gray-900 border border-gray-800 text-gray-200 hover:bg-gray-800 active:scale-95 transition"
+        >
+          <Menu size={18} />
+        </button>
+        <div className="w-7 h-7 rounded-lg overflow-hidden flex items-center justify-center flex-shrink-0 border border-gray-700 bg-gray-900">
+          <img src="/wisdom_warriors_logo.jpg" alt="Wisdom Warriors" className="w-full h-full object-cover" />
+        </div>
+        <span className="text-sm font-bold text-white truncate">Wisdom Warriors</span>
+      </div>
+      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border border-purple-800/80 bg-purple-950/80 text-purple-200 flex-shrink-0">
+        {currentUser.role === "MU_LEAD" ? "MU LEAD" : currentUser.role}
+      </span>
+    </header>
   )
 }
 
@@ -238,6 +303,12 @@ function AppContent({ currentUser, onLogout }: { currentUser: User; onLogout: ()
   const [selectedMonth, setSelectedMonth] = useState("")
   const [selectedDateFrom, setSelectedDateFrom] = useState("")
   const [selectedDateTo, setSelectedDateTo] = useState("")
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
+
+  useEffect(() => {
+    setMobileMenuOpen(false)
+  }, [location.pathname])
 
   const { data: snapshotRuns = [] } = useQuery({
     queryKey: ["global-snapshot-runs"],
@@ -293,9 +364,15 @@ function AppContent({ currentUser, onLogout }: { currentUser: User; onLogout: ()
   // If user is POC, enforce micro-units only
   if (!isAdmin) {
     return (
-      <div className="flex h-screen bg-gray-950 text-gray-100 overflow-hidden">
-        <Sidebar currentUser={currentUser} onLogout={onLogout} />
-        <main className="flex-1 overflow-y-auto p-6">
+      <div className="flex flex-col md:flex-row min-h-screen md:h-screen bg-gray-950 text-gray-100 md:overflow-hidden">
+        <MobileTopBar currentUser={currentUser} onOpenMenu={() => setMobileMenuOpen(true)} />
+        <Sidebar
+          currentUser={currentUser}
+          onLogout={onLogout}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+        />
+        <main className="flex-1 min-w-0 overflow-y-auto px-3 py-4 sm:p-5 md:p-6">
           <Routes>
             <Route path="/micro-units" element={<MicroUnitsPage currentUser={currentUser} />} />
             <Route path="/micro-units/:id" element={<PocDashboardView />} />
@@ -308,58 +385,88 @@ function AppContent({ currentUser, onLogout }: { currentUser: User; onLogout: ()
 
   // If user is ADMIN, full access
   return (
-    <div className="flex h-screen bg-gray-950 text-gray-100 overflow-hidden">
-      <Sidebar currentUser={currentUser} onLogout={onLogout} />
-      <main className="flex-1 overflow-y-auto pr-4 md:pr-6 lg:pr-8">
+    <div className="flex flex-col md:flex-row min-h-screen md:h-screen bg-gray-950 text-gray-100 md:overflow-hidden">
+      <MobileTopBar currentUser={currentUser} onOpenMenu={() => setMobileMenuOpen(true)} />
+      <Sidebar
+        currentUser={currentUser}
+        onLogout={onLogout}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+      <main className="flex-1 min-w-0 overflow-y-auto md:pr-6 lg:pr-8">
         {!isMicroUnits && (
-          <div className="sticky top-0 z-10 border-b border-gray-800 bg-gray-950/95 backdrop-blur px-4 py-2 text-xs text-gray-300">
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="global-scraped-at" className="text-gray-300">Last scraped at:</label>
-              <select
-                id="global-scraped-at"
-                value={selectedSnapshotRunId ?? ""}
-                onChange={e => {
-                  const value = e.target.value
-                  setSelectedSnapshotRunId(value ? Number(value) : undefined)
-                }}
-                className="min-w-[240px] rounded border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-100"
-                disabled={filteredSnapshotRuns.length === 0 || hasInvalidDateRange}
+          <div className="md:sticky md:top-0 z-10 border-b border-gray-800 bg-gray-950/95 backdrop-blur px-3 sm:px-4 py-2 text-xs text-gray-300">
+            <div className="flex md:hidden items-center justify-between gap-2">
+              <span className="text-[11px] text-gray-400 truncate">
+                Snapshot: <strong className="text-gray-200">{selectedMonth || "Latest"}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(v => !v)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-[11px] font-medium text-gray-200"
               >
-                {filteredSnapshotRuns.length === 0 && <option value="">{selectedScrapedLabel}</option>}
-                {filteredSnapshotRuns.map((run: WisdomWarriorSnapshotRun) => (
-                  <option key={run.run_id} value={run.run_id}>
-                    {new Date(run.scraped_at).toLocaleString()}
-                  </option>
-                ))}
-              </select>
+                <SlidersHorizontal size={12} />
+                {mobileFiltersOpen ? "Hide Filters" : "Snapshot Filters"}
+              </button>
+            </div>
 
-              <label htmlFor="global-month-filter" className="ml-1 text-gray-300">Month:</label>
-              <input
-                id="global-month-filter"
-                type="month"
-                value={selectedMonth}
-                onChange={e => setSelectedMonth(e.target.value)}
-                className="rounded border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-100"
-              />
+            <div className={clsx("flex-wrap items-center gap-2 mt-2 md:mt-0", mobileFiltersOpen ? "flex" : "hidden md:flex")}>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 w-full sm:w-auto">
+                <label htmlFor="global-scraped-at" className="text-gray-300">Last scraped at:</label>
+                <select
+                  id="global-scraped-at"
+                  value={selectedSnapshotRunId ?? ""}
+                  onChange={e => {
+                    const value = e.target.value
+                    setSelectedSnapshotRunId(value ? Number(value) : undefined)
+                  }}
+                  className="w-full sm:w-auto sm:min-w-[240px] rounded border border-gray-700 bg-gray-900 px-2 py-1.5 md:py-1 text-xs text-gray-100"
+                  disabled={filteredSnapshotRuns.length === 0 || hasInvalidDateRange}
+                >
+                  {filteredSnapshotRuns.length === 0 && <option value="">{selectedScrapedLabel}</option>}
+                  {filteredSnapshotRuns.map((run: WisdomWarriorSnapshotRun) => (
+                    <option key={run.run_id} value={run.run_id}>
+                      {new Date(run.scraped_at).toLocaleString()}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-              <label htmlFor="global-date-from" className="ml-1 text-gray-300">From:</label>
-              <input
-                id="global-date-from"
-                type="date"
-                value={selectedDateFrom}
-                onChange={e => setSelectedDateFrom(e.target.value)}
-                className="rounded border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-100"
-              />
+              <div className="grid grid-cols-3 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1">
+                  <label htmlFor="global-month-filter" className="text-gray-300">Month:</label>
+                  <input
+                    id="global-month-filter"
+                    type="month"
+                    value={selectedMonth}
+                    onChange={e => setSelectedMonth(e.target.value)}
+                    className="w-full sm:w-auto rounded border border-gray-700 bg-gray-900 px-2 py-1.5 md:py-1 text-xs text-gray-100"
+                  />
+                </div>
 
-              <label htmlFor="global-date-to" className="ml-1 text-gray-300">To:</label>
-              <input
-                id="global-date-to"
-                type="date"
-                value={selectedDateTo}
-                min={selectedDateFrom || undefined}
-                onChange={e => setSelectedDateTo(e.target.value)}
-                className="rounded border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-100"
-              />
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1">
+                  <label htmlFor="global-date-from" className="text-gray-300">From:</label>
+                  <input
+                    id="global-date-from"
+                    type="date"
+                    value={selectedDateFrom}
+                    onChange={e => setSelectedDateFrom(e.target.value)}
+                    className="w-full sm:w-auto rounded border border-gray-700 bg-gray-900 px-2 py-1.5 md:py-1 text-xs text-gray-100"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1">
+                  <label htmlFor="global-date-to" className="text-gray-300">To:</label>
+                  <input
+                    id="global-date-to"
+                    type="date"
+                    value={selectedDateTo}
+                    min={selectedDateFrom || undefined}
+                    onChange={e => setSelectedDateTo(e.target.value)}
+                    className="w-full sm:w-auto rounded border border-gray-700 bg-gray-900 px-2 py-1.5 md:py-1 text-xs text-gray-100"
+                  />
+                </div>
+              </div>
 
               {hasInvalidDateRange && (
                 <span className="text-[11px] text-red-400">From date must be on or before To date.</span>
@@ -367,7 +474,7 @@ function AppContent({ currentUser, onLogout }: { currentUser: User; onLogout: ()
             </div>
           </div>
         )}
-        <div className={isMicroUnits ? "p-6" : ""}>
+        <div className={isMicroUnits ? "px-3 py-4 sm:p-5 md:p-6" : "px-3 py-4 sm:px-4 md:px-0"}>
           <Routes>
             <Route
               path="/"

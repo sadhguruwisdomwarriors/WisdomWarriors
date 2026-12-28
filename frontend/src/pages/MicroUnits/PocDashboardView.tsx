@@ -39,6 +39,7 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
   const { id } = useParams<{ id: string }>();
   const activeUnitId = unitIdOverride || (id ? parseInt(id, 10) : undefined);
   const [year, setYear] = useState<number>(new Date().getFullYear());
+  const [selectedMobileMonth, setSelectedMobileMonth] = useState<string>("");
   const [showManageModal, setShowManageModal] = useState(false);
   const [isRefreshingHandles, setIsRefreshingHandles] = useState(false);
   const queryClient = useQueryClient();
@@ -131,15 +132,19 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
   // Latest active month for top banner summary
   const latestMonth = sortedMonths[sortedMonths.length - 1];
   const latestTotals = latestMonth ? unit_totals[latestMonth] : null;
+  const activeMobileMonth =
+    selectedMobileMonth && sortedMonths.includes(selectedMobileMonth)
+      ? selectedMobileMonth
+      : latestMonth;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-2">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-white flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span>{dashboard.unit.name}</span>
-            <span className="text-gray-400 font-normal text-lg">Performance Dashboard</span>
+            <span className="text-gray-400 font-normal text-sm sm:text-lg">Performance Dashboard</span>
           </h1>
           {dashboard.unit.poc && (
             <p className="text-xs text-gray-400 mt-0.5">
@@ -148,7 +153,7 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             onClick={handleRefreshHandles}
             disabled={isRefreshingHandles}
@@ -160,16 +165,16 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
           </button>
           <button
             onClick={() => setShowManageModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-purple-700 to-indigo-600 hover:from-purple-600 hover:to-indigo-500 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-md shadow-purple-950 transition-all flex-shrink-0"
+            className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-purple-700 to-indigo-600 hover:from-purple-600 hover:to-indigo-500 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-md shadow-purple-950 transition-all flex-shrink-0"
           >
             <Users size={15} />
-            <span>Manage Creators & Channels</span>
+            <span>Manage Channels</span>
           </button>
 
-          <div className="flex items-center gap-2">
-            <label className="text-gray-400 text-sm">Year:</label>
+          <div className="flex items-center gap-1.5 ml-auto sm:ml-0">
+            <label className="text-gray-400 text-xs sm:text-sm">Year:</label>
             <select
-              className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-white text-sm focus:outline-none focus:border-purple-500"
+              className="bg-gray-800 border border-gray-700 rounded-lg px-2.5 py-1.5 text-white text-xs sm:text-sm focus:outline-none focus:border-purple-500"
               value={year}
               onChange={(e) => setYear(parseInt(e.target.value, 10))}
             >
@@ -231,8 +236,170 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
         </div>
       )}
 
-      {/* Main Multi-Column Spreadsheet Table */}
-      <div className="bg-gray-900 border border-gray-800 rounded-2xl overflow-x-auto shadow-xl">
+      {/* Mobile Card View (< md) */}
+      <div className="md:hidden space-y-3">
+        {sortedMonths.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {sortedMonths.map(month => (
+              <button
+                key={month}
+                type="button"
+                onClick={() => setSelectedMobileMonth(month)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+                  activeMobileMonth === month
+                    ? "bg-purple-700 text-white border-purple-500 shadow-sm"
+                    : "bg-gray-900 text-gray-300 border-gray-800 hover:bg-gray-800"
+                }`}
+              >
+                {getMonthName(month)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {sortedCreators.length === 0 ? (
+          <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6 text-center text-gray-400 space-y-3">
+            <div className="w-11 h-11 rounded-2xl bg-purple-950/60 border border-purple-800 text-purple-400 flex items-center justify-center mx-auto">
+              <Users size={20} />
+            </div>
+            <p className="text-sm font-bold text-white">No content creators or channels configured yet</p>
+            <p className="text-xs text-gray-400">Add your team creators, assign YouTube channels and Instagram handles to start calculating reach.</p>
+            <button
+              type="button"
+              onClick={() => setShowManageModal(true)}
+              className="px-4 py-2 bg-gradient-to-r from-purple-700 to-indigo-600 text-white rounded-xl text-xs font-semibold shadow-md inline-flex items-center gap-1.5"
+            >
+              <Plus size={14} />
+              <span>Add Creators & Channels</span>
+            </button>
+          </div>
+        ) : sortedMonths.length === 0 ? (
+          <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 text-center text-xs text-gray-400">
+            No monthly calculations found for {year}. Ask an Admin to click "Calculate Monthly Metrics".
+          </div>
+        ) : (
+          <>
+            {sortedCreators.map((creator, cIdx) => {
+              const isPoc = !!(pocName && creator.creator_name.trim().toLowerCase() === pocName);
+              const mData = activeMobileMonth ? creator.months?.[activeMobileMonth] : undefined;
+              return (
+                <div
+                  key={cIdx}
+                  className={`rounded-2xl border p-3.5 space-y-3 ${
+                    isPoc ? "bg-purple-950/20 border-purple-800/50" : "bg-gray-900 border-gray-800"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold border bg-purple-900/60 text-purple-200 border-purple-700/50 flex-shrink-0">
+                        {creator.creator_name.charAt(0).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-bold text-white truncate">{creator.creator_name}</span>
+                          {isPoc && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-900/80 text-purple-200 border border-purple-600/60 uppercase">
+                              POC
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-gray-400">
+                          {creator.channels_count} {creator.channels_count === 1 ? "Channel" : "Channels"}
+                        </span>
+                      </div>
+                    </div>
+                    {mData && (
+                      <div className="text-right flex-shrink-0">
+                        <div className="text-[10px] uppercase tracking-wider text-gray-400">Total</div>
+                        <div className="text-sm font-extrabold text-purple-200 bg-purple-950/70 border border-purple-800/50 px-2 py-0.5 rounded-md">
+                          {formatNumber(mData.total_views)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {mData && (mData.yt_channels?.length > 0 || mData.ig_channels?.length > 0) ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {mData.yt_channels?.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[10px] font-bold text-red-400 uppercase tracking-wider flex items-center gap-1">
+                            <YoutubeIcon size={12} className="text-red-500" /> YouTube
+                          </div>
+                          {mData.yt_channels.map((yt, idx) => (
+                            <div key={idx} className="bg-gray-950/80 border border-gray-800 rounded-lg p-2 text-xs flex items-center justify-between gap-2">
+                              <a
+                                href={getYoutubeUrl(yt.channel_id || yt.title, yt.channel_handle)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-gray-200 hover:text-red-400 font-semibold truncate flex items-center gap-1 min-w-0"
+                              >
+                                <span className="truncate">{yt.title}{yt.channel_handle ? ` (${yt.channel_handle})` : ""}</span>
+                                <ExternalLink size={10} className="flex-shrink-0 opacity-70" />
+                              </a>
+                              <div className="text-right flex-shrink-0 whitespace-nowrap">
+                                <span className="text-white font-bold">{formatNumber(yt.views)}</span>
+                                <span className="text-red-300/90 text-[11px] ml-1.5">({yt.videos}v)</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {mData.ig_channels?.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[10px] font-bold text-pink-400 uppercase tracking-wider flex items-center gap-1">
+                            <InstagramIcon size={12} /> Instagram
+                          </div>
+                          {mData.ig_channels.map((ig, idx) => (
+                            <div key={idx} className="bg-gray-950/80 border border-gray-800 rounded-lg p-2 text-xs flex items-center justify-between gap-2">
+                              <a
+                                href={getInstagramUrl(ig.username)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-purple-300 hover:text-pink-400 font-semibold truncate flex items-center gap-1 min-w-0"
+                              >
+                                <span className="truncate">@{ig.username}</span>
+                                <ExternalLink size={10} className="flex-shrink-0 opacity-70" />
+                              </a>
+                              <div className="text-right flex-shrink-0 whitespace-nowrap">
+                                <span className="text-white font-bold">{formatNumber(ig.views)}</span>
+                                <span className="text-pink-300/90 text-[11px] ml-1.5">({ig.reels}r)</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-gray-500 italic">No data for {activeMobileMonth ? getMonthName(activeMobileMonth) : "selected month"}</div>
+                  )}
+                </div>
+              );
+            })}
+
+            {activeMobileMonth && unit_totals[activeMobileMonth] && (
+              <div className="bg-gray-800/90 border border-purple-700/60 rounded-2xl p-3.5 flex items-center justify-between text-xs">
+                <div>
+                  <div className="uppercase tracking-wider text-[10px] text-gray-400 font-semibold">
+                    Unit Total ({getMonthName(activeMobileMonth)})
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] text-gray-300 mt-0.5">
+                    <span className="text-red-400">YT: {formatNumber(unit_totals[activeMobileMonth].yt_views)}</span>
+                    <span>•</span>
+                    <span className="text-pink-400">IG: {formatNumber(unit_totals[activeMobileMonth].ig_views)}</span>
+                  </div>
+                </div>
+                <div className="text-base font-extrabold text-purple-300">
+                  {formatNumber(unit_totals[activeMobileMonth].total_views)}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Main Multi-Column Spreadsheet Table (Tablet / Desktop >= md) */}
+      <div className="hidden md:block bg-gray-900 border border-gray-800 rounded-2xl overflow-x-auto shadow-xl">
         <table className="w-full text-left border-collapse min-w-[700px]">
           <thead>
             <tr className="bg-gray-800/90 text-gray-300 text-sm border-b border-gray-700">
@@ -448,14 +615,14 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
 
       {/* Monthly Trends Analytics Charts */}
       {sortedMonths.length > 0 && sortedCreators.length > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
-          <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-lg">
-            <h3 className="text-base font-bold text-white mb-4 flex items-center gap-2">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 pt-2">
+          <div className="bg-gray-900 border border-gray-800 rounded-2xl p-3.5 sm:p-5 shadow-lg">
+            <h3 className="text-sm sm:text-base font-bold text-white mb-3 sm:mb-4 flex items-center gap-2">
               <span>Creator Monthly Views Trend</span>
             </h3>
-            <div className="h-80 w-full">
+            <div className="h-64 sm:h-80 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
+                <LineChart data={chartData} margin={{ top: 5, right: 12, left: 0, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} />
                   <XAxis dataKey="month" stroke="#9ca3af" tick={{ fill: '#9ca3af' }} />
                   <YAxis 
@@ -485,13 +652,13 @@ export default function PocDashboardView({ unitIdOverride }: { unitIdOverride?: 
             </div>
           </div>
 
-          <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-lg">
-            <h3 className="text-base font-bold text-white mb-4 flex items-center gap-2">
+          <div className="bg-gray-900 border border-gray-800 rounded-2xl p-3.5 sm:p-5 shadow-lg">
+            <h3 className="text-sm sm:text-base font-bold text-white mb-3 sm:mb-4 flex items-center gap-2">
               <span>Creator Monthly Uploads (Videos & Reels)</span>
             </h3>
-            <div className="h-80 w-full">
+            <div className="h-64 sm:h-80 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
+                <BarChart data={chartData} margin={{ top: 5, right: 12, left: 0, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} />
                   <XAxis dataKey="month" stroke="#9ca3af" tick={{ fill: '#9ca3af' }} />
                   <YAxis stroke="#9ca3af" tick={{ fill: '#9ca3af' }} />
